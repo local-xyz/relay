@@ -15,15 +15,21 @@ use crate::{
     storage::{RelayStorage, StorageApi},
     twilio::TwilioClient,
     types::rpc::{
-        GetOnrampContactInfoParameters, GetOnrampContactInfoResponse, OnrampStatusParameters,
-        OnrampStatusResponse, ResendVerifyPhoneParameters, SetEmailParameters, SetPhoneParameters,
-        VerifyEmailParameters, VerifyPhoneParameters, VerifySignatureParameters,
+        GetEmailParameters, GetEmailResponse, GetOnrampContactInfoParameters,
+        GetOnrampContactInfoResponse, OnrampStatusParameters, OnrampStatusResponse,
+        ResendVerifyPhoneParameters, SetEmailParameters, SetPhoneParameters, VerifyEmailParameters,
+        VerifyPhoneParameters, VerifySignatureParameters,
     },
 };
 
 /// Ithaca `account_` RPC namespace.
 #[rpc(server, client, namespace = "account")]
 pub trait AccountApi {
+    /// Read the account's preferred email using a short-lived admin-key signature.
+    /// Returns null when no email is stored. Ordinary session keys are not authorized.
+    #[method(name = "getEmail")]
+    async fn get_email(&self, params: GetEmailParameters) -> RpcResult<Option<GetEmailResponse>>;
+
     /// Set the email address for an account.
     ///
     /// The email starts out unverified, and can later be verified with [`verify_email`].
@@ -176,6 +182,35 @@ impl AccountRpc {
 
 #[async_trait]
 impl AccountApiServer for AccountRpc {
+    async fn get_email(&self, params: GetEmailParameters) -> RpcResult<Option<GetEmailResponse>> {
+        let now = Utc::now().timestamp() as u64;
+        if params.expires_at <= now || params.expires_at - now > 300 {
+            return Err(EmailError::InvalidRequestExpiry.into());
+        }
+
+        if !self
+            .relay
+            .verify_signature(VerifySignatureParameters {
+                address: params.address,
+                digest: params.signing_digest(),
+                signature: params.signature,
+                chain_id: params.chain_id,
+            })
+            .await?
+            .valid
+        {
+            return Err(EmailError::InvalidRequestSignature.into());
+        }
+
+        // Never read contact information before authenticating the requesting account.
+        let contact = self.storage.get_onramp_contact_info(params.address).await?;
+        Ok(contact.email.map(|email| GetEmailResponse {
+            email,
+            verified: contact.email_verified_at.is_some(),
+            verified_at: contact.email_verified_at,
+        }))
+    }
+
     async fn set_email(
         &self,
         SetEmailParameters { email, wallet_address }: SetEmailParameters,

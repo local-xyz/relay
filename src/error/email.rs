@@ -13,6 +13,12 @@ pub enum EmailError {
     /// The signature was incorrect.
     #[error("invalid token signature")]
     InvalidSignature,
+    /// The email read request is expired or valid for more than five minutes.
+    #[error("invalid email request expiry")]
+    InvalidRequestExpiry,
+    /// The email read request was not signed by an authorized account admin.
+    #[error("invalid email request signature")]
+    InvalidRequestSignature,
     /// An internal error occurred.
     #[error(transparent)]
     InternalError(#[from] eyre::Error),
@@ -23,7 +29,9 @@ impl From<EmailError> for jsonrpsee::types::error::ErrorObject<'static> {
         match err {
             EmailError::EmailAlreadyVerified
             | EmailError::InvalidToken
-            | EmailError::InvalidSignature => invalid_params(err.to_string()),
+            | EmailError::InvalidSignature
+            | EmailError::InvalidRequestExpiry
+            | EmailError::InvalidRequestSignature => invalid_params(err.to_string()),
             EmailError::InternalError(..) => internal_rpc(err.to_string()),
         }
     }

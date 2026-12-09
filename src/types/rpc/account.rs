@@ -5,8 +5,9 @@ use crate::types::{KeyHash, KeyID, SignedCall};
 use alloy::{
     dyn_abi::TypedData,
     eips::eip7702::SignedAuthorization,
-    primitives::{Address, B256, Bytes, ChainId, Signature},
+    primitives::{Address, B256, Bytes, ChainId, Signature, U256, keccak256},
     rpc::types::Authorization,
+    sol_types::SolValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +173,51 @@ pub struct ValidSignatureProof {
     /// Initialization precall. Provided, if account is a stored account which has not
     /// been delegated.
     pub init_pre_call: Option<SignedCall>,
+}
+
+/// Parameters for `account_getEmail`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetEmailParameters {
+    /// Account whose email is being requested.
+    pub address: Address,
+    /// Chain on which the signing admin key is authorized.
+    #[serde(with = "alloy::serde::quantity")]
+    pub chain_id: ChainId,
+    /// Unix expiry in seconds, strictly in the future and at most 300 seconds away.
+    pub expires_at: u64,
+    /// Raw admin-key signature over the account's ERC-1271 wrapped signing digest.
+    pub signature: Bytes,
+}
+
+impl GetEmailParameters {
+    /// Method-, account-, chain- and expiry-bound digest, before ERC-1271 wrapping.
+    ///
+    /// `keccak256(abi.encode(keccak256("account_getEmail"), address, uint256(chainId),
+    /// uint64(expiresAt)))`. The read-only authorization can be reused until expiry.
+    pub fn signing_digest(&self) -> B256 {
+        keccak256(
+            (
+                keccak256("account_getEmail"),
+                self.address,
+                U256::from(self.chain_id),
+                self.expires_at,
+            )
+                .abi_encode(),
+        )
+    }
+}
+
+/// Stored email returned by `account_getEmail`; the RPC returns null if no email exists.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetEmailResponse {
+    /// Preferred stored email (verified first, otherwise pending).
+    pub email: String,
+    /// Whether the returned email has been verified.
+    pub verified: bool,
+    /// Verification time in Unix seconds, or null for a pending email.
+    pub verified_at: Option<u64>,
 }
 
 /// Parameters for `account_setEmail`.
