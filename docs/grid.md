@@ -36,6 +36,10 @@ Use `PORTO_BASE_URL=id-staging.localprotocol.xyz` for staging. The value is a ho
 
 The relay verifies email ownership and stores contact information. Porto still performs account authentication; this patch does not replace passkeys with email-only authentication.
 
+## Authenticated email lookup
+
+See [account_getEmail](account-get-email.md) for signed account-owned email reads and Grid adoption.
+
 ## Validation and publishing
 
 ```sh

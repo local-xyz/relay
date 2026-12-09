@@ -5,6 +5,7 @@ mod bnb_chain;
 mod calls;
 mod cli;
 mod delegation;
+mod email;
 mod errors;
 mod faucet;
 mod fee_payer;

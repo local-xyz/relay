@@ -520,8 +520,8 @@ async fn test_delegation_upgrade_with_stored_account_impl(
 
     // Only test multichain transfer with random keys (not with EOA key)
     if !use_eoa_key {
-        // Now test a multichain transfer where the chain0 account is on the current contracts, but the chain1 account
-        // is not yet deployed but stored in db on the legacy contracts
+        // Now test a multichain transfer where the chain0 account is on the current contracts, but
+        // the chain1 account is not yet deployed but stored in db on the legacy contracts
 
         // Check balances on both chains
         let chain0_balance =
