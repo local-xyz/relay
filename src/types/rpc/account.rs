@@ -5,7 +5,7 @@ use crate::types::{KeyHash, KeyID, SignedCall};
 use alloy::{
     dyn_abi::TypedData,
     eips::eip7702::SignedAuthorization,
-    primitives::{Address, B256, Bytes, ChainId, Signature, U256, keccak256},
+    primitives::{Address, B256, Bytes, ChainId, Signature, U256, address, keccak256},
     rpc::types::Authorization,
     sol_types::SolValue,
 };
@@ -175,19 +175,31 @@ pub struct ValidSignatureProof {
     pub init_pre_call: Option<SignedCall>,
 }
 
+/// Reserved ERC-1271 caller for email reads, the last 20 bytes of
+/// `keccak256("grid.relay.account_getEmail.v1")`. This identifies a permission, not a contract.
+pub const EMAIL_READ_VERIFIER: Address = address!("da66a3b45eddac1da54b859dcc6cc1124429e73a");
+
 /// Parameters for `account_getEmail`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetEmailParameters {
     /// Account whose email is being requested.
     pub address: Address,
-    /// Chain on which the signing admin key is authorized.
+    /// Chain on which the signing key is authorized.
     #[serde(with = "alloy::serde::quantity")]
     pub chain_id: ChainId,
     /// Unix expiry in seconds, strictly in the future and at most 300 seconds away.
     pub expires_at: u64,
-    /// Raw admin-key signature over the account's ERC-1271 wrapped signing digest.
+    /// Raw key signature over the account's ERC-1271 wrapped signing digest.
     pub signature: Bytes,
+    /// Signing key hash. Required for session keys and prehashed P256 signatures.
+    /// Omit to use the v0.1.5 raw admin-key verification path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hash: Option<KeyHash>,
+    /// Whether the signer applied SHA-256 before signing (WebCrypto P256).
+    /// Requires `keyHash`; defaults to false.
+    #[serde(default)]
+    pub prehash: bool,
 }
 
 impl GetEmailParameters {

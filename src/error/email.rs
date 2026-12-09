@@ -16,7 +16,7 @@ pub enum EmailError {
     /// The email read request is expired or valid for more than five minutes.
     #[error("invalid email request expiry")]
     InvalidRequestExpiry,
-    /// The email read request was not signed by an authorized account admin.
+    /// The email read request was not signed by an authorized account key.
     #[error("invalid email request signature")]
     InvalidRequestSignature,
     /// An internal error occurred.
