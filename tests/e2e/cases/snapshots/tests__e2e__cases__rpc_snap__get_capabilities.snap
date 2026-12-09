@@ -167,6 +167,9 @@ expression: response
         "spend",
         "sign"
       ]
+    },
+    "email": {
+      "readVerifier": "0xda66a3b45eddac1da54b859dcc6cc1124429e73a"
     }
   }
 }

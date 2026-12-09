@@ -1,6 +1,9 @@
 use crate::{
     config::QuoteConfig,
-    types::{AssetDescriptor, AssetUid, VersionedContracts, rpc::PermissionType},
+    types::{
+        AssetDescriptor, AssetUid, VersionedContracts,
+        rpc::{EMAIL_READ_VERIFIER, PermissionType},
+    },
 };
 use alloy::primitives::{Address, ChainId, U256, map::HashMap};
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,22 @@ pub struct ChainCapabilities {
     pub fees: ChainFees,
     /// The key permission system supported on the chain.
     pub permissions: ChainPermissions,
+    /// Email read authorization supported by this relay.
+    pub email: EmailCapabilities,
+}
+
+/// Email read authorization advertised for a chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailCapabilities {
+    /// Grant a session key a `sign` permission for this verifier to read email.
+    pub read_verifier: Address,
+}
+
+impl Default for EmailCapabilities {
+    fn default() -> Self {
+        Self { read_verifier: EMAIL_READ_VERIFIER }
+    }
 }
 
 /// Key permission capabilities of a chain.

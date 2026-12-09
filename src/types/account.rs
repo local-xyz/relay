@@ -189,6 +189,9 @@ sol! {
         /// The orchestrator address.
         address public ORCHESTRATOR;
 
+        /// Checks the replay-safe signature and the caller's checker approval.
+        function isValidSignature(bytes32 digest, bytes calldata signature) public view returns (bytes4);
+
         /// Returns whether the given signature is valid and a keyHash that signed the digest.
         function unwrapAndValidateSignature(bytes32 digest, bytes calldata signature)
             public
@@ -494,6 +497,24 @@ impl<P: Provider> Account<P> {
             .await?;
 
         Ok(isValid.then_some(keyHash))
+    }
+
+    /// Validate an unwrapped digest for an explicitly identified ERC-1271 checker.
+    /// The contract enforces admin status or checker approval and key expiry.
+    pub async fn validate_signature_for_checker(
+        &self,
+        digest: B256,
+        signature: Bytes,
+        checker: Address,
+    ) -> Result<bool, RelayError> {
+        let result = self
+            .delegation
+            .isValidSignature(digest, signature)
+            .from(checker)
+            .call()
+            .overrides(self.overrides.clone())
+            .await?;
+        Ok(result == alloy::primitives::fixed_bytes!("1626ba7e"))
     }
 
     /// Wraps a digest for ERC1271 signature validation.

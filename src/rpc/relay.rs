@@ -272,6 +272,7 @@ impl Relay {
                                 tokens: fee_tokens,
                             },
                             permissions: ChainPermissions::current(),
+                            email: Default::default(),
                         },
                     ))
                 })

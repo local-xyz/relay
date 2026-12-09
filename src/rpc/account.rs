@@ -1,6 +1,9 @@
 //! The `account_` namespace.
 
-use alloy::primitives::keccak256;
+use alloy::{
+    primitives::{keccak256, map::HashSet},
+    sol_types::SolValue,
+};
 use async_trait::async_trait;
 use chrono::Utc;
 use jsonrpsee::{core::RpcResult, proc_macros::rpc};
@@ -10,23 +13,28 @@ use url::Url;
 
 use crate::{
     config::PhoneConfig,
-    error::{EmailError, OnrampError, PhoneError},
+    error::{EmailError, OnrampError, PhoneError, RelayError, StorageError},
     rpc::{Relay, RelayApiServer},
     storage::{RelayStorage, StorageApi},
     twilio::TwilioClient,
-    types::rpc::{
-        GetEmailParameters, GetEmailResponse, GetOnrampContactInfoParameters,
-        GetOnrampContactInfoResponse, OnrampStatusParameters, OnrampStatusResponse,
-        ResendVerifyPhoneParameters, SetEmailParameters, SetPhoneParameters, VerifyEmailParameters,
-        VerifyPhoneParameters, VerifySignatureParameters,
+    types::{
+        Account, Signature, SignedCalls,
+        rpc::{
+            EMAIL_READ_VERIFIER, GetEmailParameters, GetEmailResponse,
+            GetOnrampContactInfoParameters, GetOnrampContactInfoResponse, OnrampStatusParameters,
+            OnrampStatusResponse, Permission, ResendVerifyPhoneParameters, SetEmailParameters,
+            SetPhoneParameters, SignPermission, VerifyEmailParameters, VerifyPhoneParameters,
+            VerifySignatureParameters,
+        },
     },
 };
 
 /// Ithaca `account_` RPC namespace.
 #[rpc(server, client, namespace = "account")]
 pub trait AccountApi {
-    /// Read the account's preferred email using a short-lived admin-key signature.
-    /// Returns null when no email is stored. Ordinary session keys are not authorized.
+    /// Read the account's preferred email using a short-lived signed request.
+    /// Requires an admin key or an explicit sign permission for EMAIL_READ_VERIFIER.
+    /// Returns null when no email is stored.
     #[method(name = "getEmail")]
     async fn get_email(&self, params: GetEmailParameters) -> RpcResult<Option<GetEmailResponse>>;
 
@@ -172,6 +180,75 @@ impl AccountRpc {
         }
     }
 
+    /// Authenticate email reads without widening wallet_verifySignature's admin-only policy.
+    async fn verify_email_request(&self, params: &GetEmailParameters) -> RpcResult<bool> {
+        let Some(key_hash) = params.key_hash else {
+            if params.prehash {
+                return Ok(false);
+            }
+            return Ok(self
+                .relay
+                .verify_signature(VerifySignatureParameters {
+                    address: params.address,
+                    digest: params.signing_digest(),
+                    signature: params.signature.clone(),
+                    chain_id: params.chain_id,
+                })
+                .await?
+                .valid);
+        };
+        let mut account = Account::new(params.address, self.relay.provider(params.chain_id)?);
+        let signature = Signature {
+            innerSignature: params.signature.clone(),
+            keyHash: key_hash,
+            prehash: params.prehash,
+        }
+        .abi_encode_packed()
+        .into();
+        let digest = params.signing_digest();
+        if account.is_delegated().await.map_err(RelayError::from)? {
+            // Only current on-chain approvals count. Pending precalls cannot self-authorize.
+            return Ok(account
+                .validate_signature_for_checker(digest, signature, EMAIL_READ_VERIFIER)
+                .await?);
+        }
+        let Some(stored) = self.storage.read_account(&params.address).await? else {
+            return Err(StorageError::AccountDoesNotExist(params.address).into());
+        };
+        // The key extractor is not a state interpreter: it ignores later revocations and
+        // call targets. Only trust canonical grant-only initialization with unique keys.
+        // Custom initialization must be activated on-chain before using this keyed path.
+        let keys = stored.authorized_keys()?;
+        let mut seen = HashSet::<alloy::primitives::B256>::default();
+        let mut canonical_calls = Vec::new();
+        for key in &keys {
+            if !seen.insert(key.hash) {
+                return Ok(false);
+            }
+            let (authorize, permissions) = key.authorize_key.clone().into_calls()?;
+            canonical_calls.push(authorize);
+            canonical_calls.extend(permissions);
+        }
+        if stored.pre_call.calls().map_err(RelayError::from)? != canonical_calls {
+            return Ok(false);
+        }
+        // Initialization overrides contain keys, not checker approvals. Check the permission
+        // in the relay's authenticated initialization before validating the signature.
+        let authorized = keys.iter().any(|key| {
+            key.hash == key_hash
+                && (key.authorize_key.key.isSuperAdmin
+                    || key.authorize_key.permissions.contains(&Permission::Sign(SignPermission {
+                        verifier: EMAIL_READ_VERIFIER,
+                    })))
+        });
+        if !authorized {
+            return Ok(false);
+        }
+        account = account.with_overrides(stored.state_overrides()?);
+        Ok(account.validate_signature(account.digest_erc1271(digest), signature).await?
+            == Some(key_hash))
+    }
+
     /// Ensures there is a twilio client configured, otherwise returns an error.
     pub fn ensure_twilio_client(&self) -> Result<&TwilioClient, PhoneError> {
         self.twilio_client.as_ref().ok_or_else(|| {
@@ -188,17 +265,7 @@ impl AccountApiServer for AccountRpc {
             return Err(EmailError::InvalidRequestExpiry.into());
         }
 
-        if !self
-            .relay
-            .verify_signature(VerifySignatureParameters {
-                address: params.address,
-                digest: params.signing_digest(),
-                signature: params.signature,
-                chain_id: params.chain_id,
-            })
-            .await?
-            .valid
-        {
+        if !self.verify_email_request(&params).await? {
             return Err(EmailError::InvalidRequestSignature.into());
         }
 
