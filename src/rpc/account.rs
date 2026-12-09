@@ -206,7 +206,7 @@ impl AccountRpc {
         .abi_encode_packed()
         .into();
         let digest = params.signing_digest();
-        if account.is_delegated().await.map_err(RelayError::from)? {
+        if account.is_delegated().await? {
             // Only current on-chain approvals count. Pending precalls cannot self-authorize.
             return Ok(account
                 .validate_signature_for_checker(digest, signature, EMAIL_READ_VERIFIER)
