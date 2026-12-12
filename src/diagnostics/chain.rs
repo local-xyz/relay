@@ -226,26 +226,32 @@ impl<'a> ChainDiagnostics<'a> {
         // this chain. A warning, not an error: a chain without the gateway simply
         // serves no names, and the relay must still start.
         if let (Some(names), Some(key)) = (&self.config.names, &self.config.secrets.names_key) {
-            let signer = DynSigner::from_raw(key).await?.address();
-            match IGridIdGateway::new(names.gateway, &self.chain.provider())
-                .trustedSigners(signer)
-                .call()
-                .await
-            {
-                Ok(true) => {
-                    info!(chain_id = %self.chain.id(), %signer, "names signer is trusted by the gateway")
+            if let Ok(signer) = DynSigner::from_raw(key).await.map(|signer| signer.address()) {
+                match IGridIdGateway::new(names.gateway, &self.chain.provider())
+                    .trustedSigners(signer)
+                    .call()
+                    .await
+                {
+                    Ok(true) => {
+                        info!(chain_id = %self.chain.id(), %signer, "names signer is trusted by the gateway")
+                    }
+                    Ok(false) => warnings.push(format!(
+                        "names signer {signer} is not a trusted signer of gateway {} — \
+                         wallet_prepareNameClaim permits will not redeem on chain {}",
+                        names.gateway,
+                        self.chain.id()
+                    )),
+                    Err(_) => warnings.push(format!(
+                        "names gateway at {} not reachable or not deployed on chain {}; names disabled for this chain",
+                        names.gateway,
+                        self.chain.id()
+                    )),
                 }
-                Ok(false) => warnings.push(format!(
-                    "names signer {signer} is not a trusted signer of gateway {} — \
-                     wallet_prepareNameClaim permits will not redeem on chain {}",
-                    names.gateway,
+            } else {
+                warnings.push(format!(
+                    "names signer could not be constructed for diagnostics on chain {}; skipping trusted-signer check",
                     self.chain.id()
-                )),
-                Err(e) => warnings.push(format!(
-                    "names gateway {} unreachable on chain {} ({e}) — no names on this chain",
-                    names.gateway,
-                    self.chain.id()
-                )),
+                ));
             }
         }
 
