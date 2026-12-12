@@ -1905,18 +1905,19 @@ impl Relay {
                 .build_single_chain_quote(request, identity, delegation_status, nonce, true)
                 .await?;
 
-            // Grid names sponsorship: bundles that only redeem relay-signed name
-            // permits are quoted with zero user payment — unless the request
-            // already names a fee payer (an app sponsoring its own users), which
-            // takes precedence.
+            // Grid names sponsorship: a bundle that only redeems the relay's own
+            // permit is quoted a zero fee — unless the request already names a fee
+            // payer (app sponsorship takes precedence), carries pre-calls, exceeds
+            // the gas ceiling, or the daily budget is exhausted.
             if request.capabilities.meta.fee_payer.is_none()
                 && request.capabilities.pre_calls.is_empty()
-                && self
-                    .names()
-                    .is_some_and(|names| names.sponsors(identity.root_eoa, &request.calls))
+                && let Some(names) = self.names()
+                && names.sponsors(identity.root_eoa, &request.calls)
                 && let Some(quote) = quote_result.1.quotes.first_mut()
                 && quote.intent.combined_gas() <= U256::from(MAX_SPONSORED_INTENT_GAS)
+                && names.try_consume_sponsorship(crate::names::unix_secs())
             {
+                names.record_sponsored(quote.intent.combined_gas().saturating_to::<u64>());
                 quote.intent = quote
                     .intent
                     .clone()
