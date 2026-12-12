@@ -185,7 +185,9 @@ impl NamesService {
                 if decoded.abi_encode().as_slice() != call.data.as_ref() {
                     return false;
                 }
-                if decoded.signer != signer || !is_valid_name(&decoded.name) || decoded.permit.len() != 65
+                if decoded.signer != signer
+                    || !is_valid_name(&decoded.name)
+                    || decoded.permit.len() != 65
                 {
                     return false;
                 }
@@ -282,6 +284,8 @@ mod tests {
         assert!(service.sponsors(eoa, std::slice::from_ref(&claim)));
         assert!(service.sponsors(eoa, &[whitelisted_self_call.clone(), claim.clone()]));
         assert!(service.sponsors(eoa, &[eoa_whitelisted_self_call, claim.clone()]));
+        assert!(!service.sponsors(eoa, std::slice::from_ref(&whitelisted_self_call)));
+        assert!(!service.sponsors(eoa, &[]));
         assert!(!service.sponsors(eoa, &[empty_self_call, claim.clone()]));
         assert!(!service.sponsors(eoa, &[unknown_self_call, claim.clone()]));
         assert!(!service.sponsors(eoa, &[unknown_sentinel_self_call, claim.clone()]));
@@ -325,18 +329,28 @@ mod tests {
         let invalid_name_call = Call {
             to,
             value: U256::ZERO,
-            data: IGridIdGateway::registerWithPermitCall {
-                name: "Alice".into(),
-                ..decoded
-            }
-            .abi_encode()
-            .into(),
+            data: IGridIdGateway::registerWithPermitCall { name: "Alice".into(), ..decoded }
+                .abi_encode()
+                .into(),
         };
         assert!(!service.sponsors(eoa, &[invalid_name_call]));
 
         let mut too_many_calls = vec![whitelisted_self_call.clone(); 16];
         too_many_calls.push(claim.clone());
         assert!(!service.sponsors(eoa, &too_many_calls));
+
+        let mut exact_call_count = vec![whitelisted_self_call.clone(); 15];
+        exact_call_count.push(claim.clone());
+        assert!(service.sponsors(eoa, &exact_call_count));
+
+        let exact_data_budget = MAX_SPONSORED_CALLDATA_BYTES
+            .checked_sub(claim.data.len())
+            .expect("claim calldata should fit under sponsorship limit");
+        assert!(exact_data_budget >= 4, "self-call selector must fit inside exact budget");
+        let mut exact_sized_self_call_data = vec![0u8; exact_data_budget];
+        exact_sized_self_call_data[..4].copy_from_slice(&whitelisted_self_call.data[..4]);
+        let exact_sized_self_call = Call::self_call(exact_sized_self_call_data.into());
+        assert!(service.sponsors(eoa, &[exact_sized_self_call, claim.clone()]));
 
         let mut oversized_self_call_data = vec![0u8; 8_193];
         oversized_self_call_data[..4].copy_from_slice(&whitelisted_self_call.data[..4]);

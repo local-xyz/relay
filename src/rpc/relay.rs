@@ -83,6 +83,12 @@ use crate::{
     },
 };
 
+/// Maximum simulated intent gas eligible for names sponsorship.
+///
+/// This guards relay-sponsored execution against expensive bundles, including
+/// storage-heavy pre-call trees.
+const MAX_SPONSORED_INTENT_GAS: u64 = 2_000_000;
+
 /// Ithaca `relay_` RPC namespace.
 #[rpc(server, client, namespace = "wallet")]
 pub trait RelayApi {
@@ -1883,10 +1889,12 @@ impl Relay {
             // already names a fee payer (an app sponsoring its own users), which
             // takes precedence.
             if request.capabilities.meta.fee_payer.is_none()
+                && request.capabilities.pre_calls.is_empty()
                 && self
-                .names()
-                .is_some_and(|names| names.sponsors(identity.root_eoa, &request.calls))
+                    .names()
+                    .is_some_and(|names| names.sponsors(identity.root_eoa, &request.calls))
                 && let Some(quote) = quote_result.1.quotes.first_mut()
+                && quote.intent.combined_gas() <= U256::from(MAX_SPONSORED_INTENT_GAS)
             {
                 quote.intent = quote
                     .intent
