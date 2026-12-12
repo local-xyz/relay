@@ -215,7 +215,7 @@ impl Args {
         }
         if config.secrets.names_key.is_some() && config.names.is_none() {
             tracing::warn!(
-                "RELAY_NAMES_KEY is set but no names gateway is configured; names are disabled"
+                "names key is set but no names gateway is configured; names are disabled"
             );
         }
 
@@ -294,9 +294,11 @@ mod tests {
     #[test]
     fn merge_names_flags() {
         use clap::Parser;
+        use std::iter::FromIterator;
 
         const ADDRESS: &str = "0x0000000000000000000000000000000000000001";
         const GATEWAY: &str = "0x29a79095352a718B3D7Fe84E1F14E9F34A35598e";
+        const OTHER_GATEWAY: &str = "0x1111111111111111111111111111111111111111";
         const MNEMONIC: &str = "test test test test test test test test test test test junk";
 
         fn parse_with_required_args(extra: impl IntoIterator<Item = &'static str>) -> super::Args {
@@ -319,6 +321,18 @@ mod tests {
             ];
             args.extend(extra);
             super::Args::try_parse_from(args).unwrap()
+        }
+
+        fn seeded_config() -> crate::config::RelayConfig {
+            let mut config = crate::config::RelayConfig::default();
+            config.names = Some(crate::config::NamesConfig {
+                gateway: GATEWAY.parse().unwrap(),
+                sponsored: true,
+                reserved: alloy::primitives::map::HashSet::from_iter(["admin".to_string()]),
+                max_permits_per_hour: Some(10),
+                max_sponsored_per_day: Some(1000),
+            });
+            config
         }
 
         // Bare flag implies true.
@@ -344,5 +358,45 @@ mod tests {
         let args = parse_with_required_args(["--names-sponsored"]);
         let config = args.merge_relay_config(crate::config::RelayConfig::default());
         assert!(config.names.is_none());
+
+        // Seeded names config + new gateway only updates gateway.
+        let args = parse_with_required_args(["--names-gateway", OTHER_GATEWAY]);
+        let config = args.merge_relay_config(seeded_config());
+        let names = config.names.as_ref().unwrap();
+        assert_eq!(names.gateway.to_string().to_lowercase(), OTHER_GATEWAY.to_lowercase());
+        assert!(names.sponsored);
+        assert!(names.reserved.contains("admin"));
+        assert_eq!(names.max_permits_per_hour, Some(10));
+        assert_eq!(names.max_sponsored_per_day, Some(1000));
+
+        // Seeded names config + explicit false only updates sponsored.
+        let args = parse_with_required_args(["--names-sponsored", "false"]);
+        let config = args.merge_relay_config(seeded_config());
+        let names = config.names.as_ref().unwrap();
+        assert_eq!(names.gateway.to_string().to_lowercase(), GATEWAY.to_lowercase());
+        assert!(!names.sponsored);
+        assert!(names.reserved.contains("admin"));
+        assert_eq!(names.max_permits_per_hour, Some(10));
+        assert_eq!(names.max_sponsored_per_day, Some(1000));
+
+        // Seeded names config + no names flags leaves everything unchanged.
+        let args = parse_with_required_args([]);
+        let config = args.merge_relay_config(seeded_config());
+        let names = config.names.as_ref().unwrap();
+        assert_eq!(names.gateway.to_string().to_lowercase(), GATEWAY.to_lowercase());
+        assert!(names.sponsored);
+        assert!(names.reserved.contains("admin"));
+        assert_eq!(names.max_permits_per_hour, Some(10));
+        assert_eq!(names.max_sponsored_per_day, Some(1000));
+
+        // Seeded names config + bare --names-sponsored applies to seeded config.
+        let args = parse_with_required_args(["--names-sponsored"]);
+        let config = args.merge_relay_config(seeded_config());
+        let names = config.names.as_ref().unwrap();
+        assert_eq!(names.gateway.to_string().to_lowercase(), GATEWAY.to_lowercase());
+        assert!(names.sponsored);
+        assert!(names.reserved.contains("admin"));
+        assert_eq!(names.max_permits_per_hour, Some(10));
+        assert_eq!(names.max_sponsored_per_day, Some(1000));
     }
 }
