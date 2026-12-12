@@ -151,7 +151,8 @@ pub struct Args {
     #[arg(long = "names-gateway", value_name = "ADDRESS")]
     pub names_gateway: Option<Address>,
     /// Sponsor registration bundles the relay permitted (overrides config).
-    #[arg(long = "names-sponsored")]
+    /// Bare `--names-sponsored` means `true`.
+    #[arg(long = "names-sponsored", num_args = 0..=1, default_missing_value = "true")]
     pub names_sponsored: Option<bool>,
     /// Skip pre-flight diagnostics checks on startup.
     #[arg(long = "skip-diagnostics", default_value_t = false)]
@@ -205,10 +206,17 @@ impl Args {
             let names = config.names.get_or_insert_with(|| NamesConfig::new(gateway));
             names.gateway = gateway;
         }
-        if let Some(sponsored) = self.names_sponsored
-            && let Some(names) = config.names.as_mut()
-        {
-            names.sponsored = sponsored;
+        if let Some(sponsored) = self.names_sponsored {
+            if let Some(names) = config.names.as_mut() {
+                names.sponsored = sponsored;
+            } else {
+                tracing::warn!("--names-sponsored ignored: no names gateway configured");
+            }
+        }
+        if config.secrets.names_key.is_some() && config.names.is_none() {
+            tracing::warn!(
+                "RELAY_NAMES_KEY is set but no names gateway is configured; names are disabled"
+            );
         }
 
         config
@@ -281,5 +289,60 @@ mod tests {
     #[test]
     fn test_debug_asserts() {
         super::Args::command().debug_assert();
+    }
+
+    #[test]
+    fn merge_names_flags() {
+        use clap::Parser;
+
+        const ADDRESS: &str = "0x0000000000000000000000000000000000000001";
+        const GATEWAY: &str = "0x29a79095352a718B3D7Fe84E1F14E9F34A35598e";
+        const MNEMONIC: &str = "test test test test test test test test test test test junk";
+
+        fn parse_with_required_args(extra: impl IntoIterator<Item = &'static str>) -> super::Args {
+            let mut args = vec![
+                "relay",
+                "--orchestrator",
+                ADDRESS,
+                "--delegation-proxy",
+                ADDRESS,
+                "--simulator",
+                ADDRESS,
+                "--funder",
+                ADDRESS,
+                "--escrow",
+                ADDRESS,
+                "--funder-signing-key",
+                "test-funder-key",
+                "--signers-mnemonic",
+                MNEMONIC,
+            ];
+            args.extend(extra);
+            super::Args::try_parse_from(args).unwrap()
+        }
+
+        // Bare flag implies true.
+        let args = parse_with_required_args(["--names-gateway", GATEWAY, "--names-sponsored"]);
+        let config = args.merge_relay_config(crate::config::RelayConfig::default());
+        assert!(config.names.as_ref().unwrap().sponsored);
+
+        // An explicit value is honored.
+        let args =
+            parse_with_required_args(["--names-gateway", GATEWAY, "--names-sponsored", "false"]);
+        let config = args.merge_relay_config(crate::config::RelayConfig::default());
+        assert!(!config.names.as_ref().unwrap().sponsored);
+
+        // The gateway flag alone configures unsponsored names.
+        let args = parse_with_required_args(["--names-gateway", GATEWAY]);
+        let config = args.merge_relay_config(crate::config::RelayConfig::default());
+        let names = config.names.as_ref().unwrap();
+        assert_eq!(names.gateway.to_string().to_lowercase(), GATEWAY.to_lowercase());
+        assert!(!names.sponsored);
+        assert!(names.reserved.is_empty());
+
+        // Sponsored without a gateway configures nothing (and warns).
+        let args = parse_with_required_args(["--names-sponsored"]);
+        let config = args.merge_relay_config(crate::config::RelayConfig::default());
+        assert!(config.names.is_none());
     }
 }
