@@ -123,6 +123,8 @@ pub struct NamesService {
     max_sponsored_per_day: Option<u32>,
     /// `(day, bundles sponsored in it)`.
     sponsor_window: Mutex<(u64, u32)>,
+    /// The gateway's registry per chain, cached after the first successful read.
+    registries: DashMap<ChainId, Address>,
     metrics: NamesMetrics,
 }
 
@@ -141,6 +143,7 @@ impl NamesService {
             permit_windows: DashMap::new(),
             max_sponsored_per_day: config.max_sponsored_per_day,
             sponsor_window: Mutex::new((0, 0)),
+            registries: DashMap::new(),
             metrics: NamesMetrics::new(),
         })
     }
@@ -148,6 +151,22 @@ impl NamesService {
     /// The trusted signer's address, as `registerWithPermit`'s `signer` argument.
     pub fn signer_address(&self) -> Address {
         self.signer.address()
+    }
+
+    /// The gateway's `idRegistry()` on `chain_id`, cached after the first
+    /// successful read. Failures (gateway undeployed, RPC down) are never
+    /// cached, so a chain can gain names without a restart.
+    pub async fn registry<P: alloy::providers::Provider>(
+        &self,
+        chain_id: ChainId,
+        provider: &P,
+    ) -> Result<Address, alloy::contract::Error> {
+        if let Some(registry) = self.registries.get(&chain_id) {
+            return Ok(*registry);
+        }
+        let registry = IGridIdGateway::new(self.gateway, provider).idRegistry().call().await?;
+        self.registries.insert(chain_id, registry);
+        Ok(registry)
     }
 
     /// Signs the gateway's `Permit` letting `to` claim `name` until `deadline`.
@@ -372,6 +391,21 @@ mod tests {
             service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         assert_eq!(target, config.gateway);
         assert_eq!(&data[..4], &IGridIdGateway::registerWithPermitCall::SELECTOR);
+    }
+
+    #[tokio::test]
+    async fn registry_is_cached_per_chain() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let service =
+            NamesService::new(&crate::config::NamesConfig::new(gateway), key).await.unwrap();
+        let registry = address!("c6b8FBf96cF7bbe45576417ec2163AceCfa88EcC");
+        service.registries.insert(31337, registry);
+
+        // A cache hit never calls the provider: an unroutable endpoint is fine.
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http("http://127.0.0.1:1".parse().unwrap());
+        assert_eq!(service.registry(31337, &provider).await.unwrap(), registry);
     }
 
     #[tokio::test]

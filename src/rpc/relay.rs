@@ -283,9 +283,8 @@ impl Relay {
                     // Resolve the registry from the gateway. A chain where the gateway has no code
                     // (or the call otherwise fails) simply has no names.
                     let names = match self.names() {
-                        Some(service) => IGridIdGateway::new(service.gateway, &provider)
-                            .idRegistry()
-                            .call()
+                        Some(service) => service
+                            .registry(chain_id, &provider)
                             .await
                             .inspect_err(
                                 |e| debug!(%chain_id, error = %e, "Names unavailable on chain"),
@@ -1040,8 +1039,10 @@ impl Relay {
         let gateway = IGridIdGateway::new(service.gateway, &provider);
         // A chain where the gateway has no code (or the call fails) serves no
         // names: an unsupported capability, not an internal error.
-        let registry_address =
-            gateway.idRegistry().call().await.map_err(|_| NamesError::UnsupportedCapability)?;
+        let registry_address = service
+            .registry(chain_id, &provider)
+            .await
+            .map_err(|_| NamesError::UnsupportedCapability)?;
         let registry = IGridIdRegistry::new(registry_address, &provider);
 
         if gateway.trustedOnly().call().await?.is_zero() {
