@@ -283,18 +283,25 @@ impl Relay {
                     // Resolve the registry from the gateway. A chain where the gateway has no code
                     // (or the call otherwise fails) simply has no names.
                     let names = match self.names() {
-                        Some(service) => service
-                            .registry(chain_id, &provider)
-                            .await
-                            .inspect_err(
-                                |e| debug!(%chain_id, error = %e, "Names unavailable on chain"),
-                            )
-                            .ok()
-                            .map(|registry| NamesCapabilities {
-                                gateway: service.gateway,
-                                registry,
-                                sponsored: service.sponsored,
-                            }),
+                        Some(service) => {
+                            let registry = service.registry(chain_id, &provider).await;
+                            let trusted_only = IGridIdGateway::new(service.gateway, &provider)
+                                .trustedOnly()
+                                .call()
+                                .await;
+                            match (registry, trusted_only) {
+                                (Ok(registry), Ok(trusted_only)) => Some(NamesCapabilities {
+                                    gateway: service.gateway,
+                                    registry,
+                                    sponsored: service.sponsored,
+                                    trusted_only: !trusted_only.is_zero(),
+                                }),
+                                (Err(e), _) | (_, Err(e)) => {
+                                    debug!(%chain_id, error = %e, "Names unavailable on chain");
+                                    None
+                                }
+                            }
+                        }
                         None => None,
                     };
 

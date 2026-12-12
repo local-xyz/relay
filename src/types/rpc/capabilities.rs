@@ -66,6 +66,10 @@ pub struct NamesCapabilities {
     pub registry: Address,
     /// Whether the relay sponsors registration bundles it permitted.
     pub sponsored: bool,
+    /// Whether the gateway only accepts trusted-signer permits. `false`:
+    /// registration is open and accounts call `register(name, recovery)`
+    /// directly, no permit needed.
+    pub trusted_only: bool,
 }
 
 /// Key permission capabilities of a chain.
@@ -149,11 +153,12 @@ mod tests {
             gateway: address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e"),
             registry: address!("c6B8FBF96CF7bbE45576417EC2163AcecFA88ECC"),
             sponsored: true,
+            trusted_only: true,
         };
         let json = serde_json::to_string(&names).unwrap();
         assert_eq!(
             json,
-            r#"{"gateway":"0x29a79095352a718b3d7fe84e1f14e9f34a35598e","registry":"0xc6b8fbf96cf7bbe45576417ec2163acecfa88ecc","sponsored":true}"#
+            r#"{"gateway":"0x29a79095352a718b3d7fe84e1f14e9f34a35598e","registry":"0xc6b8fbf96cf7bbe45576417ec2163acecfa88ecc","sponsored":true,"trustedOnly":true}"#
         );
         let back: NamesCapabilities = serde_json::from_str(&json).unwrap();
         assert_eq!(back, names);
@@ -192,6 +197,7 @@ mod tests {
                 "gateway": "0x29a79095352a718b3d7fe84e1f14e9f34a35598e",
                 "registry": "0xc6b8fbf96cf7bbe45576417ec2163acecfa88ecc",
                 "sponsored": true,
+                "trustedOnly": true,
             })
         );
         assert_eq!(serde_json::from_value::<ChainCapabilities>(value).unwrap().names, Some(names));

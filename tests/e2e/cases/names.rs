@@ -34,6 +34,7 @@ async fn names_capability_permit_and_sponsored_claim() -> eyre::Result<()> {
         .clone()
         .expect("names capability should be advertised");
     assert!(names.sponsored, "names capability should advertise sponsorship");
+    assert!(names.trusted_only, "the test gateway is trusted-only");
 
     let account_signer = DynSigner::from_signing_key(&B256::random().to_string()).await?;
     let account_key = KeyWith712Signer::mock_admin_with_key(KeyType::Secp256k1, B256::random())?
