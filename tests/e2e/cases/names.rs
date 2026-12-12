@@ -1,4 +1,8 @@
-use crate::e2e::{AuthKind, await_calls_status, environment::Environment};
+use crate::e2e::{
+    AuthKind, await_calls_status,
+    environment::{Environment, mint_erc20s},
+    eoa::MockAccount,
+};
 use alloy::{
     primitives::{Address, B256, U64},
     providers::Provider,
@@ -114,6 +118,49 @@ async fn names_capability_permit_and_sponsored_claim() -> eyre::Result<()> {
         quote.intent.encoded_pre_calls().len(),
         1,
         "first bundle should include the delegation precall"
+    );
+
+    let fee_payer = MockAccount::new(&env).await?;
+    mint_erc20s(&[env.fee_token], &[fee_payer.address], env.provider()).await?;
+    let fee_payer_response = env
+        .relay_endpoint
+        .prepare_calls(PrepareCallsParameters {
+            from: Some(account_signer.address()),
+            calls: vec![Call {
+                to: claim.call.to,
+                data: claim.call.data.clone(),
+                value: claim.call.value,
+            }],
+            chain_id: env.chain_id(),
+            capabilities: PrepareCallsCapabilities {
+                authorize_keys: vec![],
+                revoke_keys: vec![],
+                meta: Meta {
+                    fee_payer: Some(fee_payer.address),
+                    fee_token: Some(env.fee_token),
+                    nonce: None,
+                },
+                pre_calls: vec![],
+                pre_call: false,
+                required_funds: vec![],
+            },
+            state_overrides: Default::default(),
+            balance_overrides: Default::default(),
+            key: Some(account_key.to_call_key()),
+        })
+        .await?;
+
+    let fee_payer_quote = &fee_payer_response
+        .context
+        .quote()
+        .as_ref()
+        .expect("fee payer quote should be present")
+        .ty()
+        .quotes[0];
+    assert_eq!(fee_payer_quote.intent.payer(), fee_payer.address);
+    assert!(
+        !fee_payer_quote.intent.total_payment_max_amount().is_zero(),
+        "explicit fee payer should keep non-zero max payment"
     );
 
     let bundle_id = env

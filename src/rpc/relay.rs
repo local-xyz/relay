@@ -1879,8 +1879,11 @@ impl Relay {
                 .await?;
 
             // Grid names sponsorship: bundles that only redeem relay-signed name
-            // permits are quoted with zero user payment.
-            if self
+            // permits are quoted with zero user payment — unless the request
+            // already names a fee payer (an app sponsoring its own users), which
+            // takes precedence.
+            if request.capabilities.meta.fee_payer.is_none()
+                && self
                 .names()
                 .is_some_and(|names| names.sponsors(identity.root_eoa, &request.calls))
                 && let Some(quote) = quote_result.1.quotes.first_mut()
