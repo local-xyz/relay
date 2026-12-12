@@ -199,6 +199,28 @@ async fn names_capability_permit_and_sponsored_claim() -> eyre::Result<()> {
         "unexpected duplicate-claim error: {duplicate_claim_err}"
     );
 
+    // Pin check order: name availability is checked before owner name presence.
+    let own_duplicate_claim_err = env
+        .relay_endpoint
+        .prepare_name_claim(PrepareNameClaimParameters {
+            address: account_signer.address(),
+            chain_id: env.chain_id(),
+            name: "alice".to_string(),
+            recovery: None,
+        })
+        .await
+        .expect_err("the registered account re-claiming the same name should fail as taken");
+    let own_duplicate_claim_err_text = own_duplicate_claim_err.to_string();
+    let own_duplicate_claim_err_text_lc = own_duplicate_claim_err_text.to_lowercase();
+    assert!(
+        own_duplicate_claim_err_text_lc.contains("taken"),
+        "unexpected own-duplicate error: {own_duplicate_claim_err}"
+    );
+    assert!(
+        !own_duplicate_claim_err_text_lc.contains("already has a name"),
+        "own-duplicate should fail as taken, not has-name: {own_duplicate_claim_err}"
+    );
+
     // One name per address: the registered account is never permitted a second.
     let has_name_err = env
         .relay_endpoint

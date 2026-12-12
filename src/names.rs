@@ -352,10 +352,26 @@ mod tests {
     fn name_validity() {
         assert!(is_valid_name("alice"));
         assert!(is_valid_name("a-1"));
+        assert!(is_valid_name("a"), "one char is the minimum");
+        assert!(is_valid_name("0"), "digits alone are fine");
+        assert!(is_valid_name("alice-"), "a trailing dash is allowed");
+        assert!(is_valid_name("sixteen-chars-ok"), "sixteen chars is the maximum");
+        assert!(!is_valid_name("seventeen-chars-x"), "seventeen chars is over");
         assert!(!is_valid_name(""));
         assert!(!is_valid_name("-alice"));
         assert!(!is_valid_name("Alice"));
+        assert!(!is_valid_name("al ice"));
+        assert!(!is_valid_name("al.ice"));
         assert!(!is_valid_name("seventeen-chars-xx"));
+    }
+
+    #[test]
+    fn register_with_permit_selector_is_pinned() {
+        assert_eq!(
+            IGridIdGateway::registerWithPermitCall::SELECTOR,
+            alloy::primitives::hex!("b03b87ae"),
+            "registerWithPermit selector drifted; the SDK and sponsorship policy pin 0xb03b87ae"
+        );
     }
 
     #[tokio::test]

@@ -663,10 +663,11 @@ pub struct NamesConfig {
     /// Names the relay never issues permits for.
     #[serde(default)]
     pub reserved: HashSet<String>,
-    /// Permits issued per address per hour; `None` is unlimited.
+    /// `wallet_prepareNameClaim` requests per address per hour; `None` is unlimited.
     #[serde(default)]
     pub max_permits_per_hour: Option<u32>,
-    /// Bundles sponsored (quoted zero) per UTC day; `None` is unlimited.
+    /// Sponsored (zero-quoted) claim quotes consumed at quote time per UTC day; `None` is
+    /// unlimited.
     #[serde(default)]
     pub max_sponsored_per_day: Option<u32>,
 }
