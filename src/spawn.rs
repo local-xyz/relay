@@ -7,6 +7,7 @@ use crate::{
     constants::{DEFAULT_PORTO_BASE_URL, ESCROW_REFUND_DURATION_SECS},
     diagnostics::run_diagnostics,
     metrics::{self, HttpTracingService, RpcMetricsService},
+    names::NamesService,
     price::{PriceFetcher, PriceOracle, PriceOracleConfig},
     rpc::{AccountApiServer, AccountRpc, Relay, RelayApiServer},
     signers::DynSigner,
@@ -161,6 +162,18 @@ pub async fn try_spawn(config: RelayConfig, skip_diagnostics: bool) -> eyre::Res
 
     metrics::spawn_periodic_collectors(&config, storage.clone(), chains.clone()).await?;
 
+    // construct the Grid names service, if configured
+    let names = match (&config.names, &config.secrets.names_key) {
+        (Some(names_config), Some(key)) => {
+            Some(Arc::new(NamesService::new(names_config, key).await?))
+        }
+        (Some(_), None) => {
+            warn!("names configured without RELAY_NAMES_KEY; names are disabled");
+            None
+        }
+        _ => None,
+    };
+
     // construct quote signer
     let quote_signer = DynSigner(Arc::new(LocalSigner::from_bytes(&B256::random())?));
     let quote_signer_addr = quote_signer.address();
@@ -201,6 +214,7 @@ pub async fn try_spawn(config: RelayConfig, skip_diagnostics: bool) -> eyre::Res
             .as_ref()
             .map(|i| i.escrow_refund_threshold)
             .unwrap_or(ESCROW_REFUND_DURATION_SECS),
+        names,
     );
     // Setup account RPC module if email and onramp worker secret are configured
     let account_rpc = if let (Some(resend_api_key), Some(onramp_worker_secret)) =

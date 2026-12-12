@@ -64,6 +64,7 @@ use crate::{
     chains::{Chain, Chains},
     config::QuoteConfig,
     error::{AuthError, KeysError, QuoteError, RelayError},
+    names::NamesService,
     price::PriceOracle,
     signers::DynSigner,
     storage::{RelayStorage, StorageApi},
@@ -195,6 +196,7 @@ impl Relay {
         storage: RelayStorage,
         asset_info: AssetInfoServiceHandle,
         escrow_refund_threshold: u64,
+        names: Option<Arc<NamesService>>,
     ) -> Self {
         let inner = RelayInner {
             contracts,
@@ -207,6 +209,7 @@ impl Relay {
             storage,
             asset_info,
             escrow_refund_threshold,
+            names,
         };
         Self { inner: Arc::new(inner) }
     }
@@ -3656,12 +3659,19 @@ pub(super) struct RelayInner {
     asset_info: AssetInfoServiceHandle,
     /// Escrow refund threshold in seconds
     escrow_refund_threshold: u64,
+    /// The Grid names service, when configured.
+    names: Option<Arc<NamesService>>,
 }
 
 impl Relay {
     /// Returns all the shared contracts.
     pub fn contracts(&self) -> &VersionedContracts {
         &self.inner.contracts
+    }
+
+    /// The Grid names service, when configured.
+    pub fn names(&self) -> Option<&NamesService> {
+        self.inner.names.as_deref()
     }
 
     /// Creates an escrow struct for funding intents.
