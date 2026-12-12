@@ -17,6 +17,9 @@ use alloy::{
     sol,
     sol_types::{SolCall, SolStruct, eip712_domain},
 };
+use dashmap::DashMap;
+use eyre::WrapErr;
+use std::{collections::HashSet, sync::Mutex};
 
 sol! {
     /// The gateway's EIP-712 permit: `to` may claim `name` until `deadline`.
@@ -64,6 +67,43 @@ pub fn is_valid_name(name: &str) -> bool {
 const MAX_SPONSORED_CALLS: usize = 16;
 /// Upper bound for aggregate user-provided calldata in a sponsored bundle.
 const MAX_SPONSORED_CALLDATA_BYTES: usize = 8_192;
+/// Fixed-window length for the per-address permit rate limit.
+const PERMIT_RATE_WINDOW_SECS: u64 = 3_600;
+/// Window length for the daily sponsorship budget.
+const SPONSOR_BUDGET_WINDOW_SECS: u64 = 86_400;
+
+/// Seconds since the Unix epoch.
+pub fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Counters for permit issuance and sponsorship.
+struct NamesMetrics {
+    permits_issued: metrics::Counter,
+    permits_refused: metrics::Counter,
+    sponsored_bundles: metrics::Counter,
+    sponsored_gas: metrics::Counter,
+}
+
+impl NamesMetrics {
+    fn new() -> Self {
+        Self {
+            permits_issued: metrics::counter!("names.permits_issued"),
+            permits_refused: metrics::counter!("names.permits_refused"),
+            sponsored_bundles: metrics::counter!("names.sponsored_bundles"),
+            sponsored_gas: metrics::counter!("names.sponsored_gas"),
+        }
+    }
+}
+
+impl std::fmt::Debug for NamesMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NamesMetrics")
+    }
+}
 
 /// The relay's trusted-signer service for a `GridIdGateway`.
 #[derive(Debug)]
@@ -73,13 +113,36 @@ pub struct NamesService {
     /// Whether registration bundles the relay permitted are quoted a zero fee.
     pub sponsored: bool,
     signer: DynSigner,
+    /// Names the relay never issues permits for.
+    reserved: HashSet<String>,
+    /// Per-address hourly permit budget; `None` is unlimited.
+    max_permits_per_hour: Option<u32>,
+    /// `(window, permits issued in it)` per address.
+    permit_windows: DashMap<Address, (u64, u32)>,
+    /// Daily sponsorship budget; `None` is unlimited.
+    max_sponsored_per_day: Option<u32>,
+    /// `(day, bundles sponsored in it)`.
+    sponsor_window: Mutex<(u64, u32)>,
+    metrics: NamesMetrics,
 }
 
 impl NamesService {
     /// Creates the service from config and the secret signer key (a raw key or a KMS ARN).
     pub async fn new(config: &NamesConfig, key: &str) -> eyre::Result<Self> {
-        let signer = DynSigner::from_raw(key).await?;
-        Ok(Self { gateway: config.gateway, sponsored: config.sponsored, signer })
+        let signer = DynSigner::from_raw(key)
+            .await
+            .wrap_err("invalid RELAY_NAMES_KEY (expected a raw private key or KMS identifier)")?;
+        Ok(Self {
+            gateway: config.gateway,
+            sponsored: config.sponsored,
+            signer,
+            reserved: config.reserved.iter().cloned().collect(),
+            max_permits_per_hour: config.max_permits_per_hour,
+            permit_windows: DashMap::new(),
+            max_sponsored_per_day: config.max_sponsored_per_day,
+            sponsor_window: Mutex::new((0, 0)),
+            metrics: NamesMetrics::new(),
+        })
     }
 
     /// The trusted signer's address, as `registerWithPermit`'s `signer` argument.
@@ -123,6 +186,60 @@ impl NamesService {
             permit,
         };
         (self.gateway, call.abi_encode().into())
+    }
+
+    /// Whether the relay never issues a permit for `name`.
+    pub fn is_reserved(&self, name: &str) -> bool {
+        self.reserved.contains(name)
+    }
+
+    /// Counts a permit request from `address` at `now` (unix seconds) against
+    /// its hourly budget; `false` refuses the request.
+    pub fn check_permit_rate(&self, address: Address, now: u64) -> bool {
+        let Some(limit) = self.max_permits_per_hour else { return true };
+        let window = now / PERMIT_RATE_WINDOW_SECS;
+        let mut entry = self.permit_windows.entry(address).or_insert((window, 0));
+        if entry.0 != window {
+            *entry = (window, 0);
+        }
+        if entry.1 >= limit {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+
+    /// Consumes one unit of the day's sponsorship budget at `now` (unix
+    /// seconds); `false` means the budget is exhausted and the bundle is
+    /// quoted normally.
+    pub fn try_consume_sponsorship(&self, now: u64) -> bool {
+        let Some(limit) = self.max_sponsored_per_day else { return true };
+        let day = now / SPONSOR_BUDGET_WINDOW_SECS;
+        let mut window = self.sponsor_window.lock().expect("sponsor window lock");
+        if window.0 != day {
+            *window = (day, 0);
+        }
+        if window.1 >= limit {
+            return false;
+        }
+        window.1 += 1;
+        true
+    }
+
+    /// Records an issued permit.
+    pub fn record_permit_issued(&self) {
+        self.metrics.permits_issued.increment(1);
+    }
+
+    /// Records a permit refused by policy (reserved, rate limited).
+    pub fn record_permit_refused(&self) {
+        self.metrics.permits_refused.increment(1);
+    }
+
+    /// Records a sponsored (zero-quoted) bundle and its intent gas.
+    pub fn record_sponsored(&self, gas: u64) {
+        self.metrics.sponsored_bundles.increment(1);
+        self.metrics.sponsored_gas.increment(gas);
     }
 
     /// Whether the relay should sponsor this call bundle.
@@ -383,5 +500,85 @@ mod tests {
             unsponsored_service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         let claim = Call { to, value: U256::ZERO, data };
         assert!(!unsponsored_service.sponsors(eoa, &[claim]));
+    }
+
+    #[tokio::test]
+    async fn permit_rate_limiting_is_per_address_and_per_window() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let config = crate::config::NamesConfig {
+            max_permits_per_hour: Some(2),
+            ..crate::config::NamesConfig::new(gateway)
+        };
+        let service = NamesService::new(&config, key).await.unwrap();
+        let addr = address!("70997970C51812dc3A010C7d01b50e0d17dc79C8");
+        let other = address!("3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
+        let t0 = 1_800_000_000u64; // aligned: 1_800_000_000 / 3_600 = 500_000
+
+        assert!(service.check_permit_rate(addr, t0));
+        assert!(service.check_permit_rate(addr, t0 + 1));
+        assert!(!service.check_permit_rate(addr, t0 + 2), "third permit in the hour is refused");
+        assert!(service.check_permit_rate(other, t0 + 2), "another address is unaffected");
+        assert!(service.check_permit_rate(addr, t0 + 3_600), "the next window resets the budget");
+
+        // No limit configured: always allowed.
+        let unlimited =
+            NamesService::new(&crate::config::NamesConfig::new(gateway), key).await.unwrap();
+        for i in 0..100 {
+            assert!(unlimited.check_permit_rate(addr, t0 + i));
+        }
+    }
+
+    #[tokio::test]
+    async fn sponsorship_budget_is_daily() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let config = crate::config::NamesConfig {
+            sponsored: true,
+            max_sponsored_per_day: Some(2),
+            ..crate::config::NamesConfig::new(gateway)
+        };
+        let service = NamesService::new(&config, key).await.unwrap();
+        let t0 = 1_800_000_000u64;
+
+        assert!(service.try_consume_sponsorship(t0));
+        assert!(service.try_consume_sponsorship(t0 + 1));
+        assert!(!service.try_consume_sponsorship(t0 + 2), "daily budget exhausted");
+        assert!(service.try_consume_sponsorship(t0 + 86_400), "the next day resets the budget");
+
+        let unlimited = NamesService::new(
+            &crate::config::NamesConfig {
+                sponsored: true,
+                ..crate::config::NamesConfig::new(gateway)
+            },
+            key,
+        )
+        .await
+        .unwrap();
+        for i in 0..100 {
+            assert!(unlimited.try_consume_sponsorship(t0 + i));
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_names_are_recognized() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let config = crate::config::NamesConfig {
+            reserved: ["admin".to_string()].into_iter().collect(),
+            ..crate::config::NamesConfig::new(gateway)
+        };
+        let service = NamesService::new(&config, key).await.unwrap();
+        assert!(service.is_reserved("admin"));
+        assert!(!service.is_reserved("alice"));
+    }
+
+    #[tokio::test]
+    async fn invalid_key_error_names_the_env_var() {
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let err = NamesService::new(&crate::config::NamesConfig::new(gateway), "not-a-key")
+            .await
+            .expect_err("a garbage key must not construct a service");
+        assert!(format!("{err:#}").contains("RELAY_NAMES_KEY"), "got: {err:#}");
     }
 }
