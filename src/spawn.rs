@@ -165,7 +165,14 @@ pub async fn try_spawn(config: RelayConfig, skip_diagnostics: bool) -> eyre::Res
     // construct the Grid names service, if configured
     let names = match (&config.names, &config.secrets.names_key) {
         (Some(names_config), Some(key)) => {
-            Some(Arc::new(NamesService::new(names_config, key).await?))
+            let service = NamesService::new(names_config, key).await?;
+            info!(
+                gateway = %service.gateway,
+                signer = %service.signer_address(),
+                sponsored = service.sponsored,
+                "Grid names enabled"
+            );
+            Some(Arc::new(service))
         }
         (Some(_), None) => {
             warn!("names configured without RELAY_NAMES_KEY; names are disabled");

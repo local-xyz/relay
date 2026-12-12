@@ -2,6 +2,7 @@ use crate::{
     chains::Chain,
     config::{RelayConfig, SettlerImplementation},
     diagnostics::chain::IEIP712::eip712DomainCall,
+    names::IGridIdGateway,
     signers::DynSigner,
     types::{
         AssetDescriptor, AssetUid,
@@ -89,7 +90,7 @@ impl<'a> ChainDiagnostics<'a> {
     /// - SimpleFunder: Checks all signers are registered as gas wallets and owner key is correct,
     ///   if provided
     async fn verify_contracts(&self) -> Result<ChainDiagnosticsResult> {
-        let warnings = Vec::new();
+        let mut warnings = Vec::new();
         let mut errors = Vec::new();
 
         let mut eip712s = vec![
@@ -218,6 +219,33 @@ impl<'a> ChainDiagnostics<'a> {
                 errors.push(format!(
                     "Funder owner key {key} does not match configured funder owner {signer}"
                 ));
+            }
+        }
+
+        // Grid names: the configured signer should be trusted by the gateway on
+        // this chain. A warning, not an error: a chain without the gateway simply
+        // serves no names, and the relay must still start.
+        if let (Some(names), Some(key)) = (&self.config.names, &self.config.secrets.names_key) {
+            let signer = DynSigner::from_raw(key).await?.address();
+            match IGridIdGateway::new(names.gateway, &self.chain.provider())
+                .trustedSigners(signer)
+                .call()
+                .await
+            {
+                Ok(true) => {
+                    info!(chain_id = %self.chain.id(), %signer, "names signer is trusted by the gateway")
+                }
+                Ok(false) => warnings.push(format!(
+                    "names signer {signer} is not a trusted signer of gateway {} — \
+                     wallet_prepareNameClaim permits will not redeem on chain {}",
+                    names.gateway,
+                    self.chain.id()
+                )),
+                Err(e) => warnings.push(format!(
+                    "names gateway {} unreachable on chain {} ({e}) — no names on this chain",
+                    names.gateway,
+                    self.chain.id()
+                )),
             }
         }
 

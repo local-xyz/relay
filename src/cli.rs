@@ -140,7 +140,12 @@ pub struct Args {
     #[arg(long = "binance-api-secret", value_name = "KEY", env = "BINANCE_API_SECRET")]
     pub binance_api_secret: Option<String>,
     /// Private key of the Grid names trusted signer.
-    #[arg(long = "names-key", env = "RELAY_NAMES_KEY", value_name = "NAMES_KEY")]
+    #[arg(
+        long = "names-key",
+        env = "RELAY_NAMES_KEY",
+        value_name = "NAMES_KEY",
+        hide_env_values = true
+    )]
     pub names_key: Option<String>,
     /// The GridIdGateway address (overrides config).
     #[arg(long = "names-gateway", value_name = "ADDRESS")]
