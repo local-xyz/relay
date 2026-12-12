@@ -63,8 +63,8 @@ use tracing::{Instrument, Level, debug, error, info, instrument, span, warn};
 use crate::{
     chains::{Chain, Chains},
     config::QuoteConfig,
-    error::{AuthError, KeysError, QuoteError, RelayError},
-    names::{IGridIdGateway, NamesService},
+    error::{AuthError, KeysError, NamesError, QuoteError, RelayError},
+    names::{IGridIdGateway, IGridIdRegistry, NamesService, is_valid_name},
     price::PriceOracle,
     signers::DynSigner,
     storage::{RelayStorage, StorageApi},
@@ -74,10 +74,11 @@ use crate::{
         PartialIntent, Quote, Signature, SignedQuotes,
         rpc::{
             AuthorizeKey, AuthorizeKeyResponse, BundleId, CallsStatus, CallsStatusCapabilities,
-            GetKeysParameters, GetKeysResponse, PrepareCallsParameters, PrepareCallsResponse,
-            PrepareCallsResponseCapabilities, PrepareUpgradeAccountParameters,
-            SendPreparedCallsParameters, SendPreparedCallsResponse, UpgradeAccountParameters,
-            VerifySignatureParameters, VerifySignatureResponse,
+            GetKeysParameters, GetKeysResponse, NameClaimCall, PrepareCallsParameters,
+            PrepareCallsResponse, PrepareCallsResponseCapabilities, PrepareNameClaimParameters,
+            PrepareNameClaimResponse, PrepareUpgradeAccountParameters, SendPreparedCallsParameters,
+            SendPreparedCallsResponse, UpgradeAccountParameters, VerifySignatureParameters,
+            VerifySignatureResponse,
         },
     },
 };
@@ -174,6 +175,14 @@ pub trait RelayApi {
         &self,
         parameters: AddFaucetFundsParameters,
     ) -> RpcResult<AddFaucetFundsResponse>;
+
+    /// Validates `name` and answers with a trusted-signer permit and the
+    /// `registerWithPermit` call the account includes in its own bundle.
+    #[method(name = "prepareNameClaim")]
+    async fn prepare_name_claim(
+        &self,
+        parameters: PrepareNameClaimParameters,
+    ) -> RpcResult<PrepareNameClaimResponse>;
 }
 
 /// Implementation of the Ithaca `relay_` namespace.
@@ -994,6 +1003,58 @@ impl Relay {
     /// Returns the chain [`DynProvider`].
     pub fn provider(&self, chain_id: ChainId) -> Result<DynProvider, RelayError> {
         Ok(self.inner.chains.ensure_chain(chain_id)?.provider().clone())
+    }
+
+    /// Core of `wallet_prepareNameClaim`.
+    async fn prepare_name_claim_inner(
+        &self,
+        parameters: PrepareNameClaimParameters,
+    ) -> Result<PrepareNameClaimResponse, RelayError> {
+        /// How long a permit stays valid, matching `Route.names` in the SDK.
+        const PERMIT_TTL_SECS: u64 = 3600;
+
+        let Some(service) = self.names() else {
+            return Err(NamesError::UnsupportedCapability.into());
+        };
+        let PrepareNameClaimParameters { address, chain_id, name, recovery } = parameters;
+        if !is_valid_name(&name) {
+            return Err(NamesError::InvalidName(name).into());
+        }
+        let provider = self.provider(chain_id)?;
+
+        let gateway = IGridIdGateway::new(service.gateway, &provider);
+        let registry_address = gateway.idRegistry().call().await?;
+        let registry = IGridIdRegistry::new(registry_address, &provider);
+
+        if gateway.trustedOnly().call().await?.is_zero() {
+            // Registration is open: no permit needed; the account calls
+            // `register(name, recovery)` itself.
+            return Err(NamesError::Registrable.into());
+        }
+        if !registry.available(name.clone()).call().await? {
+            return Err(NamesError::NameTaken(name).into());
+        }
+
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(RelayError::internal)?
+            .as_secs();
+        let deadline = U256::from(now + PERMIT_TTL_SECS);
+        let permit = service.sign_permit(chain_id, &name, address, deadline).await?;
+        let (to, data) = service.register_with_permit_call(
+            &name,
+            recovery.unwrap_or_default(),
+            deadline,
+            permit,
+        );
+
+        Ok(PrepareNameClaimResponse {
+            call: NameClaimCall { to, data, value: U256::ZERO },
+            deadline,
+            name,
+            signer: service.signer_address(),
+            sponsored: service.sponsored,
+        })
     }
 
     /// Converts authorized keys into a list of [`Call`].
@@ -3653,6 +3714,13 @@ impl RelayApiServer for Relay {
             transaction_hash: status.tx_hash(),
             message: Some("Faucet funding successful".to_string()),
         })
+    }
+
+    async fn prepare_name_claim(
+        &self,
+        parameters: PrepareNameClaimParameters,
+    ) -> RpcResult<PrepareNameClaimResponse> {
+        Ok(self.prepare_name_claim_inner(parameters).await?)
     }
 }
 

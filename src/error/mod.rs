@@ -28,6 +28,9 @@ pub use intent::IntentError;
 mod merkle;
 pub use merkle::MerkleError;
 
+mod names;
+pub use names::NamesError;
+
 mod quote;
 pub use quote::QuoteError;
 
@@ -62,6 +65,9 @@ pub enum RelayError {
     /// Errors related to storage.
     #[error(transparent)]
     Storage(#[from] StorageError),
+    /// Errors related to Grid names.
+    #[error(transparent)]
+    Names(#[from] NamesError),
     /// The chain is not supported.
     #[error("unsupported chain {0}")]
     UnsupportedChain(ChainId),
@@ -153,6 +159,7 @@ impl From<RelayError> for jsonrpsee::types::error::ErrorObject<'static> {
             RelayError::Intent(inner) => (*inner).into(),
             RelayError::Keys(inner) => inner.into(),
             RelayError::Storage(inner) => inner.into(),
+            RelayError::Names(inner) => inner.into(),
             RelayError::UnsupportedChain(_)
             | RelayError::AbiError(_)
             | RelayError::RpcError(_)

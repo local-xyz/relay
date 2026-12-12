@@ -21,6 +21,9 @@ pub use capabilities::*;
 mod faucet;
 pub use faucet::*;
 
+mod names;
+pub use names::*;
+
 use alloy::primitives::{Address, U256};
 use serde::{Deserialize, Serialize};
 
