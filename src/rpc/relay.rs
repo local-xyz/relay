@@ -1874,9 +1874,27 @@ impl Relay {
             (requested_with_balances, None)
         } else {
             // Otherwise, we try to simulate intent as single chain first.
-            let quote_result = self
+            let mut quote_result = self
                 .build_single_chain_quote(request, identity, delegation_status, nonce, true)
                 .await?;
+
+            // Grid names sponsorship: bundles that only redeem relay-signed name
+            // permits are quoted with zero user payment.
+            if self
+                .names()
+                .is_some_and(|names| names.sponsors(identity.root_eoa, &request.calls))
+                && let Some(quote) = quote_result.1.quotes.first_mut()
+            {
+                quote.intent = quote
+                    .intent
+                    .clone()
+                    .with_payer(Address::ZERO)
+                    .with_total_payment_max_amount(U256::ZERO);
+                quote.fee_token_deficit = U256::ZERO;
+                quote.asset_deficits.0.retain(|deficit| {
+                    Some(deficit.address.unwrap_or_default()) != request.capabilities.meta.fee_token
+                });
+            }
 
             // Exit early if this is an unknown account.
             if delegation_status.is_unknown() {

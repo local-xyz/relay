@@ -7,7 +7,7 @@
 //! `names.sponsored`, bundles that only redeem the relay's own permits are
 //! quoted a zero fee.
 
-use crate::{config::NamesConfig, signers::DynSigner};
+use crate::{config::NamesConfig, signers::DynSigner, types::Call};
 use alloy::{
     primitives::{Address, Bytes, ChainId, U256},
     sol,
@@ -113,11 +113,58 @@ impl NamesService {
         };
         (self.gateway, call.abi_encode().into())
     }
+
+    /// Whether the relay should sponsor this call bundle.
+    ///
+    /// Sponsorship applies only when every call is either:
+    /// - a zero-value self call (`to == eoa`), or
+    /// - a zero-value `registerWithPermit` call to the configured gateway, where
+    ///   the decoded `signer` equals this relay's trusted signer.
+    ///
+    /// At least one matching `registerWithPermit` call must be present.
+    pub fn sponsors(&self, eoa: Address, calls: &[Call]) -> bool {
+        if !self.sponsored {
+            return false;
+        }
+
+        let signer = self.signer_address();
+        let mut has_name_claim = false;
+
+        for call in calls {
+            if call.value.is_zero() && call.to == eoa {
+                continue;
+            }
+
+            if call.value.is_zero() && call.to == self.gateway {
+                if call.data.len() < 4
+                    || call.data[..4] != IGridIdGateway::registerWithPermitCall::SELECTOR
+                {
+                    return false;
+                }
+
+                let Ok(decoded) = IGridIdGateway::registerWithPermitCall::abi_decode(&call.data)
+                else {
+                    return false;
+                };
+                if decoded.signer != signer {
+                    return false;
+                }
+
+                has_name_claim = true;
+                continue;
+            }
+
+            return false;
+        }
+
+        has_name_claim
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Call;
     use alloy::{
         primitives::{U256, address},
         sol_types::SolCall,
@@ -166,5 +213,50 @@ mod tests {
             service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         assert_eq!(target, config.gateway);
         assert_eq!(&data[..4], &IGridIdGateway::registerWithPermitCall::SELECTOR);
+    }
+
+    #[tokio::test]
+    async fn sponsorship_policy() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let service = NamesService::new(
+            &crate::config::NamesConfig { gateway, sponsored: true },
+            key,
+        )
+        .await
+        .unwrap();
+
+        let eoa = address!("70997970C51812dc3A010C7d01b50e0d17dc79C8");
+        let deadline = U256::from(1_800_000_000u64);
+        let permit = service.sign_permit(31337, "alice", eoa, deadline).await.unwrap();
+        let (to, data) = service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
+        let claim = Call { to, value: U256::ZERO, data };
+        let self_call = Call { to: eoa, value: U256::ZERO, data: Bytes::new() };
+        let other_call = Call { to: Address::random(), value: U256::ZERO, data: Bytes::new() };
+
+        assert!(service.sponsors(eoa, std::slice::from_ref(&claim)));
+        assert!(service.sponsors(eoa, &[self_call.clone(), claim.clone()]));
+        assert!(!service.sponsors(eoa, &[self_call]));
+        assert!(!service.sponsors(eoa, &[claim.clone(), other_call]));
+
+        let forged = IGridIdGateway::registerWithPermitCall {
+            name: "alice".into(),
+            recovery: Address::ZERO,
+            signer: Address::random(),
+            deadline,
+            permit: Bytes::new(),
+        };
+        let forged_call = Call { to, value: U256::ZERO, data: forged.abi_encode().into() };
+        assert!(!service.sponsors(eoa, &[forged_call]));
+
+        let mut wrong_selector = claim.data.to_vec();
+        wrong_selector[0] ^= 0x01;
+        let wrong_selector = Bytes::from(wrong_selector);
+        assert!(IGridIdGateway::registerWithPermitCall::abi_decode(&wrong_selector).is_err());
+        let wrong_selector_call = Call { to, value: U256::ZERO, data: wrong_selector };
+        assert!(!service.sponsors(eoa, &[wrong_selector_call]));
+
+        let value_self_call = Call { to: eoa, value: U256::from(1), data: Bytes::new() };
+        assert!(!service.sponsors(eoa, &[claim, value_self_call]));
     }
 }
