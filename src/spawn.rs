@@ -75,6 +75,9 @@ pub async fn try_spawn_with_args(args: Args, config_path: &Path) -> eyre::Result
             .wrap_err("Invalid value for RELAY_MNEMONIC")?;
         config.secrets.funder_key = std::env::var("RELAY_FUNDER_SIGNER_KEY")
             .wrap_err("Missing environment variable RELAY_FUNDER_SIGNER_KEY")?;
+        if let Ok(key) = std::env::var("RELAY_NAMES_KEY") {
+            config.secrets.names_key = Some(key);
+        }
         config.database_url = std::env::var("RELAY_DB_URL").ok();
 
         if let (Ok(account_sid), Ok(auth_token), Ok(verify_service_sid)) = (

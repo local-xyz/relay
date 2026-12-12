@@ -1,6 +1,6 @@
 //! # Relay CLI
 use crate::{
-    config::RelayConfig,
+    config::{NamesConfig, RelayConfig},
     constants::{
         DEFAULT_MAX_TRANSACTIONS, DEFAULT_RPC_DEFAULT_MAX_CONNECTIONS, INTENT_GAS_BUFFER,
         TX_GAS_BUFFER,
@@ -139,6 +139,15 @@ pub struct Args {
     /// The API secret for Binance.
     #[arg(long = "binance-api-secret", value_name = "KEY", env = "BINANCE_API_SECRET")]
     pub binance_api_secret: Option<String>,
+    /// Private key of the Grid names trusted signer.
+    #[arg(long = "names-key", env = "RELAY_NAMES_KEY", value_name = "NAMES_KEY")]
+    pub names_key: Option<String>,
+    /// The GridIdGateway address (overrides config).
+    #[arg(long = "names-gateway", value_name = "ADDRESS")]
+    pub names_gateway: Option<Address>,
+    /// Sponsor registration bundles the relay permitted (overrides config).
+    #[arg(long = "names-sponsored")]
+    pub names_sponsored: Option<bool>,
     /// Skip pre-flight diagnostics checks on startup.
     #[arg(long = "skip-diagnostics", default_value_t = false)]
     pub skip_diagnostics: bool,
@@ -155,7 +164,7 @@ impl Args {
 
     /// Merges [`Args`] values into an existing [`RelayConfig`] instance.
     pub fn merge_relay_config(self, config: RelayConfig) -> RelayConfig {
-        config
+        let mut config = config
             .with_signers_mnemonic(self.signers_mnemonic)
             .with_public_node_endpoints(self.public_node_endpoints.clone())
             .with_fee_recipient(self.fee_recipient)
@@ -182,7 +191,22 @@ impl Args {
             .with_onramp_worker_secret(self.onramp_worker_secret)
             .with_porto_base_url(self.porto_base_url)
             .with_binance_keys(self.binance_api_key, self.binance_api_secret)
-            .with_funder_owner_key(self.funder_owner_key)
+            .with_funder_owner_key(self.funder_owner_key);
+
+        if let Some(key) = self.names_key {
+            config.secrets.names_key = Some(key);
+        }
+        if let Some(gateway) = self.names_gateway {
+            let names = config.names.get_or_insert(NamesConfig { gateway, sponsored: false });
+            names.gateway = gateway;
+        }
+        if let Some(sponsored) = self.names_sponsored
+            && let Some(names) = config.names.as_mut()
+        {
+            names.sponsored = sponsored;
+        }
+
+        config
     }
 }
 

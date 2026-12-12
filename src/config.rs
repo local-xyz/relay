@@ -93,6 +93,9 @@ pub struct RelayConfig {
     /// Price feed config.
     #[serde(default)]
     pub pricefeed: PriceFeedConfig,
+    /// Grid names configuration. Absent: names are not served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<NamesConfig>,
     /// Secrets.
     #[serde(skip_serializing, default)]
     pub secrets: SecretsConfig,
@@ -646,6 +649,19 @@ impl Default for QuoteConfig {
     }
 }
 
+/// Grid names configuration: the relay as a trusted signer of a `GridIdGateway`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamesConfig {
+    /// The `GridIdGateway` this relay holds a trusted signer key for
+    /// (`secrets.names_key`). The same address on every chain it serves.
+    pub gateway: Address,
+    /// Whether the relay pays the fees of registration bundles it permitted:
+    /// such bundles are quoted a zero fee.
+    #[serde(default)]
+    pub sponsored: bool,
+}
+
 /// Gas estimate configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -737,6 +753,10 @@ pub struct SecretsConfig {
     /// Secret for cf worker to access contact information
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onramp_worker_secret: Option<String>,
+    /// Private key of the gateway's trusted signer (hex or AWS KMS ARN,
+    /// like `funder_key`). Absent: `wallet_prepareNameClaim` is not served.
+    #[serde(default)]
+    pub names_key: Option<String>,
 }
 
 impl Default for SecretsConfig {
@@ -750,6 +770,7 @@ impl Default for SecretsConfig {
                 .to_string(),
             service_api_key: None,
             onramp_worker_secret: None,
+            names_key: None,
         }
     }
 }
@@ -961,6 +982,28 @@ mod tests {
     use crate::types::{AssetDescriptor, AssetUid};
     use alloy::primitives::uint;
     use std::collections::HashMap;
+
+    #[test]
+    fn names_config_parses_and_key_never_serializes() {
+        let yaml = r#"
+gateway: "0x29a79095352a718B3D7Fe84E1F14E9F34A35598e"
+sponsored: true
+"#;
+        let names: NamesConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            names.gateway,
+            alloy::primitives::address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e")
+        );
+        assert!(names.sponsored);
+
+        // A config with secrets set still never serializes the key.
+        let mut config = RelayConfig::default();
+        config.secrets.names_key = Some("0xdeadbeef".into());
+        config.names = Some(names);
+        let out = serde_yaml::to_string(&config).unwrap();
+        assert!(!out.contains("deadbeef"));
+        assert!(out.contains("gateway"));
+    }
 
     #[test]
     fn email_requires_sender() {
