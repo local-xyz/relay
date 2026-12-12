@@ -37,6 +37,9 @@ pub struct ChainCapabilities {
     pub permissions: ChainPermissions,
     /// Email read authorization supported by this relay.
     pub email: EmailCapabilities,
+    /// Grid names support. Absent: the relay serves no names on this chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<NamesCapabilities>,
 }
 
 /// Email read authorization advertised for a chain.
@@ -51,6 +54,18 @@ impl Default for EmailCapabilities {
     fn default() -> Self {
         Self { read_verifier: EMAIL_READ_VERIFIER }
     }
+}
+
+/// Grid names support advertised for a chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamesCapabilities {
+    /// The `GridIdGateway` the relay is a trusted signer of.
+    pub gateway: Address,
+    /// The `GridIdRegistry` the gateway creates names in.
+    pub registry: Address,
+    /// Whether the relay sponsors registration bundles it permitted.
+    pub sponsored: bool,
 }
 
 /// Key permission capabilities of a chain.
@@ -125,6 +140,62 @@ impl ChainFeeToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::VersionedContract;
+    use alloy::primitives::address;
+
+    #[test]
+    fn names_capabilities_serde_roundtrip_and_absence() {
+        let names = NamesCapabilities {
+            gateway: address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e"),
+            registry: address!("c6B8FBF96CF7bbE45576417EC2163AcecFA88ECC"),
+            sponsored: true,
+        };
+        let json = serde_json::to_string(&names).unwrap();
+        assert_eq!(
+            json,
+            r#"{"gateway":"0x29a79095352a718b3d7fe84e1f14e9f34a35598e","registry":"0xc6b8fbf96cf7bbe45576417ec2163acecfa88ecc","sponsored":true}"#
+        );
+        let back: NamesCapabilities = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, names);
+
+        // `names` is entirely absent (not null) from a chain's capabilities when not configured.
+        let contract = |a: u8| VersionedContract::no_version(Address::from([a; 20]));
+        let mut chain = ChainCapabilities {
+            contracts: VersionedContracts {
+                orchestrator: contract(1),
+                delegation_implementation: contract(2),
+                legacy_orchestrators: vec![],
+                legacy_delegations: vec![],
+                delegation_proxy: contract(3),
+                simulator: contract(4),
+                funder: contract(5),
+                escrow: contract(6),
+            },
+            fees: ChainFees {
+                recipient: Address::ZERO,
+                quote_config: QuoteConfig::default(),
+                tokens: vec![],
+            },
+            permissions: ChainPermissions::current(),
+            email: Default::default(),
+            names: None,
+        };
+        let value = serde_json::to_value(&chain).unwrap();
+        assert!(!value.as_object().unwrap().contains_key("names"));
+        assert_eq!(serde_json::from_value::<ChainCapabilities>(value).unwrap().names, None);
+
+        chain.names = Some(names.clone());
+        let value = serde_json::to_value(&chain).unwrap();
+        assert_eq!(
+            value["names"],
+            serde_json::json!({
+                "gateway": "0x29a79095352a718b3d7fe84e1f14e9f34a35598e",
+                "registry": "0xc6b8fbf96cf7bbe45576417ec2163acecfa88ecc",
+                "sponsored": true,
+            })
+        );
+        assert_eq!(serde_json::from_value::<ChainCapabilities>(value).unwrap().names, Some(names));
+    }
 
     #[test]
     fn chain_fee_token_serde_roundtrip() {

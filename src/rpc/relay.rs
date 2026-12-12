@@ -25,7 +25,7 @@ use crate::{
             CallKey, CallReceipt, CallStatusCode, ChainCapabilities, ChainFeeToken, ChainFees,
             ChainPermissions, GetAssetsParameters, GetAssetsResponse, GetAuthorizationParameters,
             GetAuthorizationResponse, GetCallsHistoryParameters, GetCallsHistoryResponse, Meta,
-            PreCallContext, PrepareCallsCapabilities, PrepareCallsContext,
+            NamesCapabilities, PreCallContext, PrepareCallsCapabilities, PrepareCallsContext,
             PrepareUpgradeAccountResponse, RelayCapabilities, RequiredAsset,
             SendPreparedCallsCapabilities, SortDirection, UpgradeAccountContext,
             UpgradeAccountDigests, ValidSignatureProof,
@@ -64,7 +64,7 @@ use crate::{
     chains::{Chain, Chains},
     config::QuoteConfig,
     error::{AuthError, KeysError, QuoteError, RelayError},
-    names::NamesService,
+    names::{IGridIdGateway, NamesService},
     price::PriceOracle,
     signers::DynSigner,
     storage::{RelayStorage, StorageApi},
@@ -265,6 +265,25 @@ impl Relay {
                         })
                         .collect();
 
+                    // Resolve the registry from the gateway. A chain where the gateway has no code
+                    // (or the call otherwise fails) simply has no names.
+                    let names = match self.names() {
+                        Some(service) => IGridIdGateway::new(service.gateway, &provider)
+                            .idRegistry()
+                            .call()
+                            .await
+                            .inspect_err(
+                                |e| debug!(%chain_id, error = %e, "Names unavailable on chain"),
+                            )
+                            .ok()
+                            .map(|registry| NamesCapabilities {
+                                gateway: service.gateway,
+                                registry,
+                                sponsored: service.sponsored,
+                            }),
+                        None => None,
+                    };
+
                     Ok::<_, QuoteError>((
                         chain_id,
                         ChainCapabilities {
@@ -276,6 +295,7 @@ impl Relay {
                             },
                             permissions: ChainPermissions::current(),
                             email: Default::default(),
+                            names,
                         },
                     ))
                 })
