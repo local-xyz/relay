@@ -13,6 +13,7 @@ pub mod estimation;
 pub mod interop;
 pub mod liquidity;
 pub mod metrics;
+pub mod names;
 pub mod nonce;
 pub mod otlp;
 pub mod price;
