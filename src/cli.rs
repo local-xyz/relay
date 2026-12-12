@@ -197,7 +197,7 @@ impl Args {
             config.secrets.names_key = Some(key);
         }
         if let Some(gateway) = self.names_gateway {
-            let names = config.names.get_or_insert(NamesConfig { gateway, sponsored: false });
+            let names = config.names.get_or_insert_with(|| NamesConfig::new(gateway));
             names.gateway = gateway;
         }
         if let Some(sponsored) = self.names_sponsored

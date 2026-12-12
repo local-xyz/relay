@@ -128,11 +128,11 @@ impl NamesService {
     /// Whether the relay should sponsor this call bundle.
     ///
     /// Sponsorship applies only when every call is either:
-    /// - a zero-value key-management self call (`to == eoa` or ERC-7821 sentinel
-    ///   `to == Address::ZERO`) with a selector in [`WHITELISTED_SELECTORS`], or
-    /// - a zero-value `registerWithPermit` call to the configured gateway, where
-    ///   the decoded `signer` equals this relay's trusted signer, `name` is valid,
-    ///   and `permit` is exactly 65 bytes.
+    /// - a zero-value key-management self call (`to == eoa` or ERC-7821 sentinel `to ==
+    ///   Address::ZERO`) with a selector in [`WHITELISTED_SELECTORS`], or
+    /// - a zero-value `registerWithPermit` call to the configured gateway, where the decoded
+    ///   `signer` equals this relay's trusted signer, `name` is valid, and `permit` is exactly 65
+    ///   bytes.
     ///
     /// Additionally, sponsored bundles are capped at [`MAX_SPONSORED_CALLS`] calls and
     /// [`MAX_SPONSORED_CALLDATA_BYTES`] total calldata bytes. At least one matching
@@ -227,8 +227,8 @@ mod tests {
         // Anvil test account 18 — the dev stack's trusted signer. Public test key.
         let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
         let config = crate::config::NamesConfig {
-            gateway: address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e"),
             sponsored: true,
+            ..crate::config::NamesConfig::new(address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e"))
         };
         let service = NamesService::new(&config, key).await.unwrap();
         assert_eq!(service.signer_address(), address!("dD2FD4581271e230360230F9337D5c0430Bf44C0"));
@@ -261,10 +261,15 @@ mod tests {
     async fn sponsorship_policy() {
         let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
         let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
-        let service =
-            NamesService::new(&crate::config::NamesConfig { gateway, sponsored: true }, key)
-                .await
-                .unwrap();
+        let service = NamesService::new(
+            &crate::config::NamesConfig {
+                sponsored: true,
+                ..crate::config::NamesConfig::new(gateway)
+            },
+            key,
+        )
+        .await
+        .unwrap();
 
         let eoa = address!("70997970C51812dc3A010C7d01b50e0d17dc79C8");
         let deadline = U256::from(1_800_000_000u64);
@@ -364,10 +369,15 @@ mod tests {
             Call { to: Address::ZERO, value: U256::from(1), data: Bytes::new() };
         assert!(!service.sponsors(eoa, &[claim.clone(), sentinel_value_self_call]));
 
-        let unsponsored_service =
-            NamesService::new(&crate::config::NamesConfig { gateway, sponsored: false }, key)
-                .await
-                .unwrap();
+        let unsponsored_service = NamesService::new(
+            &crate::config::NamesConfig {
+                sponsored: false,
+                ..crate::config::NamesConfig::new(gateway)
+            },
+            key,
+        )
+        .await
+        .unwrap();
         let permit = unsponsored_service.sign_permit(31337, "alice", eoa, deadline).await.unwrap();
         let (to, data) =
             unsponsored_service.register_with_permit_call("alice", Address::ZERO, deadline, permit);

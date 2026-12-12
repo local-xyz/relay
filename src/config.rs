@@ -660,6 +660,28 @@ pub struct NamesConfig {
     /// such bundles are quoted a zero fee.
     #[serde(default)]
     pub sponsored: bool,
+    /// Names the relay never issues permits for.
+    #[serde(default)]
+    pub reserved: HashSet<String>,
+    /// Permits issued per address per hour; `None` is unlimited.
+    #[serde(default)]
+    pub max_permits_per_hour: Option<u32>,
+    /// Bundles sponsored (quoted zero) per UTC day; `None` is unlimited.
+    #[serde(default)]
+    pub max_sponsored_per_day: Option<u32>,
+}
+
+impl NamesConfig {
+    /// A minimal config: permits only — no sponsorship, no policy limits.
+    pub fn new(gateway: Address) -> Self {
+        Self {
+            gateway,
+            sponsored: false,
+            reserved: Default::default(),
+            max_permits_per_hour: None,
+            max_sponsored_per_day: None,
+        }
+    }
 }
 
 /// Gas estimate configuration.
@@ -1003,6 +1025,32 @@ sponsored: true
         let out = serde_yaml::to_string(&config).unwrap();
         assert!(!out.contains("deadbeef"));
         assert!(out.contains("gateway"));
+    }
+
+    #[test]
+    fn names_config_policy_fields_parse_with_defaults() {
+        // Existing configs (no policy fields) keep parsing.
+        let yaml = r#"
+gateway: "0x29a79095352a718B3D7Fe84E1F14E9F34A35598e"
+sponsored: true
+"#;
+        let names: NamesConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(names.reserved.is_empty());
+        assert_eq!(names.max_permits_per_hour, None);
+        assert_eq!(names.max_sponsored_per_day, None);
+
+        let yaml = r#"
+gateway: "0x29a79095352a718B3D7Fe84E1F14E9F34A35598e"
+reserved: ["admin", "grid"]
+maxPermitsPerHour: 10
+maxSponsoredPerDay: 1000
+"#;
+        let names: NamesConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(names.reserved.contains("admin"));
+        assert!(names.reserved.contains("grid"));
+        assert_eq!(names.max_permits_per_hour, Some(10));
+        assert_eq!(names.max_sponsored_per_day, Some(1000));
+        assert!(!names.sponsored);
     }
 
     #[test]
