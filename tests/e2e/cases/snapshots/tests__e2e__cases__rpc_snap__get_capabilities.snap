@@ -170,6 +170,11 @@ expression: response
     },
     "email": {
       "readVerifier": "0xda66a3b45eddac1da54b859dcc6cc1124429e73a"
+    },
+    "names": {
+      "gateway": "0x067c804bb006836469379d4a2a69a81803bd1f45",
+      "registry": "0x49b8e3b089d4ebf9f37b1da9b839ec013c2cd8c9",
+      "sponsored": true
     }
   }
 }

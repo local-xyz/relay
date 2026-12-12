@@ -32,6 +32,7 @@ sol! {
             bytes calldata permit
         ) external returns (bytes32 id);
         function register(string calldata name, address recovery) external returns (bytes32 id);
+        function setTrustedSigner(address signer, bool allowed) external;
         function trustedOnly() external view returns (uint256);
         function trustedSigners(address signer) external view returns (bool);
         function idRegistry() external view returns (address);
@@ -39,6 +40,7 @@ sol! {
 
     #[sol(rpc)]
     interface IGridIdRegistry {
+        function setIdGateway(address idGateway) external;
         function available(string calldata name) external view returns (bool);
         function nameOf(address owner) external view returns (string memory);
     }
@@ -221,17 +223,16 @@ mod tests {
     async fn sponsorship_policy() {
         let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
         let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
-        let service = NamesService::new(
-            &crate::config::NamesConfig { gateway, sponsored: true },
-            key,
-        )
-        .await
-        .unwrap();
+        let service =
+            NamesService::new(&crate::config::NamesConfig { gateway, sponsored: true }, key)
+                .await
+                .unwrap();
 
         let eoa = address!("70997970C51812dc3A010C7d01b50e0d17dc79C8");
         let deadline = U256::from(1_800_000_000u64);
         let permit = service.sign_permit(31337, "alice", eoa, deadline).await.unwrap();
-        let (to, data) = service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
+        let (to, data) =
+            service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         let claim = Call { to, value: U256::ZERO, data };
         let self_call = Call { to: eoa, value: U256::ZERO, data: Bytes::new() };
         let sentinel_self_call = Call { to: Address::ZERO, value: U256::ZERO, data: Bytes::new() };
@@ -267,12 +268,10 @@ mod tests {
             Call { to: Address::ZERO, value: U256::from(1), data: Bytes::new() };
         assert!(!service.sponsors(eoa, &[claim.clone(), sentinel_value_self_call]));
 
-        let unsponsored_service = NamesService::new(
-            &crate::config::NamesConfig { gateway, sponsored: false },
-            key,
-        )
-        .await
-        .unwrap();
+        let unsponsored_service =
+            NamesService::new(&crate::config::NamesConfig { gateway, sponsored: false }, key)
+                .await
+                .unwrap();
         let permit = unsponsored_service.sign_permit(31337, "alice", eoa, deadline).await.unwrap();
         let (to, data) =
             unsponsored_service.register_with_permit_call("alice", Address::ZERO, deadline, permit);

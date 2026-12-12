@@ -13,7 +13,13 @@ use alloy::{
         DynProvider, MULTICALL3_ADDRESS, Provider, ProviderBuilder, WalletProvider, ext::AnvilApi,
     },
     rpc::{client::ClientBuilder, types::TransactionRequest},
-    signers::local::PrivateKeySigner,
+    signers::{
+        k256::ecdsa::SigningKey,
+        local::{
+            PrivateKeySigner,
+            coins_bip39::{English, Mnemonic},
+        },
+    },
     sol_types::{SolConstructor, SolValue},
 };
 use alloy_chains::Chain;
@@ -22,10 +28,11 @@ use futures_util::future::{join_all, try_join_all};
 use jsonrpsee::http_client::{HttpClient, HttpClientBuilder};
 use relay::{
     config::{
-        ChainConfig, InteropConfig, LegacyOrchestrator, RebalanceServiceConfig, RelayConfig,
-        SettlerConfig, SettlerImplementation, SignerConfig, SimpleSettlerConfig,
+        ChainConfig, InteropConfig, LegacyOrchestrator, NamesConfig, RebalanceServiceConfig,
+        RelayConfig, SettlerConfig, SettlerImplementation, SignerConfig, SimpleSettlerConfig,
         TransactionServiceConfig,
     },
+    names::{IGridIdGateway, IGridIdRegistry},
     provider::ProviderExt,
     signers::DynSigner,
     spawn::{RelayHandle, try_spawn},
@@ -273,6 +280,7 @@ struct ContractAddresses {
     funder: Address,
     escrow: Address,
     settler: Address,
+    names_gateway: Address,
     erc20s: Vec<Address>,
     erc721: Address,
 }
@@ -351,13 +359,14 @@ async fn setup_chain<P: Provider + WalletProvider>(
     signers: &[DynSigner],
     eoa_address: Address,
     is_primary: bool,
+    names_signer: Address,
 ) -> eyre::Result<ContractAddresses> {
     // Fund signers
     fund_signers(provider, signers).await?;
 
     // Deploy all contracts - this will result in the same addresses across all chains
     // because we use the same deployer account and nonce sequence
-    let contracts = deploy_all_contracts(provider).await?;
+    let contracts = deploy_all_contracts(provider, names_signer).await?;
 
     // Set up chain with deployed contracts
     setup_chain_with_contracts(provider, &contracts, signers, eoa_address).await?;
@@ -371,6 +380,14 @@ async fn setup_chain<P: Provider + WalletProvider>(
     }
 
     Ok(contracts)
+}
+
+fn derive_signing_key_from_mnemonic(mnemonic: &str, index: usize) -> eyre::Result<String> {
+    let mnemonic: Mnemonic<English> = mnemonic.parse()?;
+    let path = format!("m/44'/60'/0'/0/{index}");
+    let key = mnemonic.derive_key(path.as_str(), None)?;
+    let key: &SigningKey = key.as_ref();
+    Ok(format!("0x{}", hex::encode(key.to_bytes())))
 }
 
 impl Environment {
@@ -528,6 +545,12 @@ impl Environment {
 
         let signers =
             DynSigner::derive_from_mnemonic(SIGNERS_MNEMONIC.parse()?, config.num_signers)?;
+        // Use the first signer index after tx signers as the names trusted signer.
+        let names_signer_key =
+            derive_signing_key_from_mnemonic(SIGNERS_MNEMONIC, config.num_signers)?;
+        let names_signer = DynSigner::from_signing_key(&names_signer_key)
+            .await
+            .wrap_err("Names signer load failed")?;
 
         let eoa = DynSigner::from_signing_key(
             &std::env::var("TEST_EOA_PRIVATE_KEY").unwrap_or(EOA_PRIVATE_KEY.to_string()),
@@ -544,7 +567,9 @@ impl Environment {
             .wallet(EthereumWallet::from(deployer.0.clone()))
             .connect_client(client);
 
-        let contracts = setup_chain(&first_provider, &signers, eoa.address(), true).await?;
+        let contracts =
+            setup_chain(&first_provider, &signers, eoa.address(), true, names_signer.address())
+                .await?;
 
         providers.push(first_provider.erased());
 
@@ -555,6 +580,7 @@ impl Environment {
                 let deployer = deployer.clone();
                 let eoa_address = eoa.address();
                 let signers = signers.clone();
+                let names_signer = names_signer.address();
 
                 async move {
                     let client = ClientBuilder::default()
@@ -566,7 +592,7 @@ impl Environment {
                         .wallet(EthereumWallet::from(deployer.0.clone()))
                         .connect_client(client);
 
-                    setup_chain(&provider, &signers, eoa_address, false).await?;
+                    setup_chain(&provider, &signers, eoa_address, false, names_signer).await?;
                     Ok::<DynProvider, eyre::Error>(provider.erased())
                 }
             });
@@ -685,7 +711,7 @@ impl Environment {
 
         // Start relay service with all endpoints
         let skip_diagnostics = false;
-        let config = RelayConfig::default()
+        let mut config = RelayConfig::default()
             .with_port(0)
             .with_metrics_port(0)
             .with_chains(HashMap::from_iter(
@@ -732,6 +758,8 @@ impl Environment {
             .with_resend_api_key(Some("test_resend_key".to_string()))
             .with_email_sender(Some("Relay tests <no-reply@example.com>".to_string()))
             .with_onramp_worker_secret(Some("test_onramp_secret".to_string()));
+        config.names = Some(NamesConfig { gateway: contracts.names_gateway, sponsored: true });
+        config.secrets.names_key = Some(names_signer_key);
 
         let relay_handle = try_spawn(config.clone(), skip_diagnostics).await?;
 
@@ -1030,6 +1058,7 @@ pub async fn mint_erc20s<P: Provider>(
 /// Deploy all contracts in a deterministic way
 async fn deploy_all_contracts<P: Provider + WalletProvider>(
     provider: &P,
+    names_signer: Address,
 ) -> Result<ContractAddresses, eyre::Error> {
     let contracts_path = Environment::contracts_path();
 
@@ -1149,6 +1178,37 @@ async fn deploy_all_contracts<P: Provider + WalletProvider>(
     )
     .await?;
 
+    // Grid names contracts are deployed last so existing deterministic addresses stay unchanged.
+    let names_registry = deploy_contract(
+        provider,
+        &contracts_path.join("GridIdRegistry.sol/GridIdRegistry.json"),
+        Some(provider.default_signer_address().abi_encode().into()),
+    )
+    .await?;
+    let names_gateway = deploy_contract(
+        provider,
+        &contracts_path.join("GridIdGateway.sol/GridIdGateway.json"),
+        Some((names_registry, provider.default_signer_address()).abi_encode().into()),
+    )
+    .await?;
+
+    provider
+        .send_transaction(
+            TransactionRequest::default()
+                .with_to(names_registry)
+                .with_call(&IGridIdRegistry::setIdGatewayCall { idGateway: names_gateway }),
+        )
+        .await?
+        .get_receipt()
+        .await?;
+    provider
+        .send_transaction(TransactionRequest::default().with_to(names_gateway).with_call(
+            &IGridIdGateway::setTrustedSignerCall { signer: names_signer, allowed: true },
+        ))
+        .await?
+        .get_receipt()
+        .await?;
+
     Ok(ContractAddresses {
         simulator,
         delegation: delegation_proxy,
@@ -1159,6 +1219,7 @@ async fn deploy_all_contracts<P: Provider + WalletProvider>(
         funder,
         escrow,
         settler,
+        names_gateway,
         erc20s,
         erc721,
     })
