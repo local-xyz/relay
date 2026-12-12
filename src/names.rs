@@ -7,7 +7,11 @@
 //! `names.sponsored`, bundles that only redeem the relay's own permits are
 //! quoted a zero fee.
 
-use crate::{config::NamesConfig, signers::DynSigner, types::Call};
+use crate::{
+    config::NamesConfig,
+    signers::DynSigner,
+    types::{Call, WHITELISTED_SELECTORS},
+};
 use alloy::{
     primitives::{Address, Bytes, ChainId, U256},
     sol,
@@ -55,6 +59,11 @@ pub fn is_valid_name(name: &str) -> bool {
     }
     bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
+
+/// Upper bound for user-provided calls in a sponsored name-claim bundle.
+const MAX_SPONSORED_CALLS: usize = 16;
+/// Upper bound for aggregate user-provided calldata in a sponsored bundle.
+const MAX_SPONSORED_CALLDATA_BYTES: usize = 8_192;
 
 /// The relay's trusted-signer service for a `GridIdGateway`.
 #[derive(Debug)]
@@ -119,22 +128,44 @@ impl NamesService {
     /// Whether the relay should sponsor this call bundle.
     ///
     /// Sponsorship applies only when every call is either:
-    /// - a zero-value self call (`to == eoa` or ERC-7821 sentinel `to == Address::ZERO`), or
+    /// - a zero-value key-management self call (`to == eoa` or ERC-7821 sentinel
+    ///   `to == Address::ZERO`) with a selector in [`WHITELISTED_SELECTORS`], or
     /// - a zero-value `registerWithPermit` call to the configured gateway, where
-    ///   the decoded `signer` equals this relay's trusted signer.
+    ///   the decoded `signer` equals this relay's trusted signer, `name` is valid,
+    ///   and `permit` is exactly 65 bytes.
     ///
-    /// At least one matching `registerWithPermit` call must be present.
+    /// Additionally, sponsored bundles are capped at [`MAX_SPONSORED_CALLS`] calls and
+    /// [`MAX_SPONSORED_CALLDATA_BYTES`] total calldata bytes. At least one matching
+    /// `registerWithPermit` call must be present.
     pub fn sponsors(&self, eoa: Address, calls: &[Call]) -> bool {
         if !self.sponsored {
+            return false;
+        }
+        if calls.len() > MAX_SPONSORED_CALLS {
             return false;
         }
 
         let signer = self.signer_address();
         let mut has_name_claim = false;
+        let mut total_calldata_bytes = 0usize;
 
         for call in calls {
+            let Some(next_total) = total_calldata_bytes.checked_add(call.data.len()) else {
+                return false;
+            };
+            total_calldata_bytes = next_total;
+            if total_calldata_bytes > MAX_SPONSORED_CALLDATA_BYTES {
+                return false;
+            }
+
             // Clause (a): permit key-management self-calls only.
             if call.value.is_zero() && (call.to == Address::ZERO || call.to == eoa) {
+                if call.data.len() < 4 {
+                    return false;
+                }
+                if !WHITELISTED_SELECTORS.iter().any(|selector| selector == &call.data[..4]) {
+                    return false;
+                }
                 continue;
             }
 
@@ -146,11 +177,16 @@ impl NamesService {
                     return false;
                 }
 
-                let Ok(decoded) = IGridIdGateway::registerWithPermitCall::abi_decode(&call.data)
+                let Ok(decoded) =
+                    IGridIdGateway::registerWithPermitCall::abi_decode_validate(&call.data)
                 else {
                     return false;
                 };
-                if decoded.signer != signer {
+                if decoded.abi_encode().as_slice() != call.data.as_ref() {
+                    return false;
+                }
+                if decoded.signer != signer || !is_valid_name(&decoded.name) || decoded.permit.len() != 65
+                {
                     return false;
                 }
 
@@ -234,14 +270,21 @@ mod tests {
         let (to, data) =
             service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         let claim = Call { to, value: U256::ZERO, data };
-        let self_call = Call { to: eoa, value: U256::ZERO, data: Bytes::new() };
-        let sentinel_self_call = Call { to: Address::ZERO, value: U256::ZERO, data: Bytes::new() };
+        let whitelisted_self_call = Call::upgrade_proxy_account(Address::random());
+        let eoa_whitelisted_self_call = Call { to: eoa, ..whitelisted_self_call.clone() };
+        let empty_self_call = Call { to: eoa, value: U256::ZERO, data: Bytes::new() };
+        let unknown_selector = Bytes::from(vec![0xde, 0xad, 0xbe, 0xef]);
+        let unknown_self_call = Call { to: eoa, value: U256::ZERO, data: unknown_selector.clone() };
+        let unknown_sentinel_self_call =
+            Call { to: Address::ZERO, value: U256::ZERO, data: unknown_selector };
         let other_call = Call { to: Address::random(), value: U256::ZERO, data: Bytes::new() };
 
         assert!(service.sponsors(eoa, std::slice::from_ref(&claim)));
-        assert!(service.sponsors(eoa, &[self_call.clone(), claim.clone()]));
-        assert!(service.sponsors(eoa, &[sentinel_self_call.clone(), claim.clone()]));
-        assert!(!service.sponsors(eoa, &[self_call]));
+        assert!(service.sponsors(eoa, &[whitelisted_self_call.clone(), claim.clone()]));
+        assert!(service.sponsors(eoa, &[eoa_whitelisted_self_call, claim.clone()]));
+        assert!(!service.sponsors(eoa, &[empty_self_call, claim.clone()]));
+        assert!(!service.sponsors(eoa, &[unknown_self_call, claim.clone()]));
+        assert!(!service.sponsors(eoa, &[unknown_sentinel_self_call, claim.clone()]));
         assert!(!service.sponsors(eoa, &[claim.clone(), other_call]));
 
         let forged = IGridIdGateway::registerWithPermitCall {
@@ -260,6 +303,45 @@ mod tests {
         assert!(IGridIdGateway::registerWithPermitCall::abi_decode(&wrong_selector).is_err());
         let wrong_selector_call = Call { to, value: U256::ZERO, data: wrong_selector };
         assert!(!service.sponsors(eoa, &[wrong_selector_call]));
+
+        let mut trailing_junk = claim.data.to_vec();
+        trailing_junk.extend_from_slice(&[0xaa]);
+        let trailing_junk_call = Call { to, value: U256::ZERO, data: trailing_junk.into() };
+        assert!(!service.sponsors(eoa, &[trailing_junk_call]));
+
+        let decoded = IGridIdGateway::registerWithPermitCall::abi_decode(&claim.data).unwrap();
+        let short_permit_call = Call {
+            to,
+            value: U256::ZERO,
+            data: IGridIdGateway::registerWithPermitCall {
+                permit: Bytes::from(vec![0u8; 64]),
+                ..decoded.clone()
+            }
+            .abi_encode()
+            .into(),
+        };
+        assert!(!service.sponsors(eoa, &[short_permit_call]));
+
+        let invalid_name_call = Call {
+            to,
+            value: U256::ZERO,
+            data: IGridIdGateway::registerWithPermitCall {
+                name: "Alice".into(),
+                ..decoded
+            }
+            .abi_encode()
+            .into(),
+        };
+        assert!(!service.sponsors(eoa, &[invalid_name_call]));
+
+        let mut too_many_calls = vec![whitelisted_self_call.clone(); 16];
+        too_many_calls.push(claim.clone());
+        assert!(!service.sponsors(eoa, &too_many_calls));
+
+        let mut oversized_self_call_data = vec![0u8; 8_193];
+        oversized_self_call_data[..4].copy_from_slice(&whitelisted_self_call.data[..4]);
+        let oversized_self_call = Call::self_call(oversized_self_call_data.into());
+        assert!(!service.sponsors(eoa, &[oversized_self_call, claim.clone()]));
 
         let value_self_call = Call { to: eoa, value: U256::from(1), data: Bytes::new() };
         assert!(!service.sponsors(eoa, &[claim.clone(), value_self_call]));

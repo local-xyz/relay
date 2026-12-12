@@ -208,7 +208,13 @@ impl Call {
 /// All selectors allowed in precalls.
 ///
 /// When adding new entries, make sure to update [`Call::decode_precall_key_hash`], if applicable.
-const WHITELISTED_SELECTORS: [[u8; 4]; 7] = [
+///
+/// Accepted selectors are strictly key-management operations:
+/// - `authorize(bytes)` / `revoke(bytes32)` for delegation keys.
+/// - `setCanExecute(...)` / `setSpendLimit(...)` / `removeSpendLimit(...)` for capability controls.
+/// - `setSignatureCheckerApproval(...)` for ERC-1271 checker authorization.
+/// - `upgradeProxyAccount(address)` for approved account upgrades.
+pub(crate) const WHITELISTED_SELECTORS: [[u8; 4]; 7] = [
     authorizeCall::SELECTOR,
     revokeCall::SELECTOR,
     setCanExecuteCall::SELECTOR,
