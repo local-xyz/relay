@@ -117,7 +117,7 @@ impl NamesService {
     /// Whether the relay should sponsor this call bundle.
     ///
     /// Sponsorship applies only when every call is either:
-    /// - a zero-value self call (`to == eoa`), or
+    /// - a zero-value self call (`to == eoa` or ERC-7821 sentinel `to == Address::ZERO`), or
     /// - a zero-value `registerWithPermit` call to the configured gateway, where
     ///   the decoded `signer` equals this relay's trusted signer.
     ///
@@ -131,10 +131,12 @@ impl NamesService {
         let mut has_name_claim = false;
 
         for call in calls {
-            if call.value.is_zero() && call.to == eoa {
+            // Clause (a): permit key-management self-calls only.
+            if call.value.is_zero() && (call.to == Address::ZERO || call.to == eoa) {
                 continue;
             }
 
+            // Clause (b): permit redemption must target the configured gateway.
             if call.value.is_zero() && call.to == self.gateway {
                 if call.data.len() < 4
                     || call.data[..4] != IGridIdGateway::registerWithPermitCall::SELECTOR
@@ -232,10 +234,12 @@ mod tests {
         let (to, data) = service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
         let claim = Call { to, value: U256::ZERO, data };
         let self_call = Call { to: eoa, value: U256::ZERO, data: Bytes::new() };
+        let sentinel_self_call = Call { to: Address::ZERO, value: U256::ZERO, data: Bytes::new() };
         let other_call = Call { to: Address::random(), value: U256::ZERO, data: Bytes::new() };
 
         assert!(service.sponsors(eoa, std::slice::from_ref(&claim)));
         assert!(service.sponsors(eoa, &[self_call.clone(), claim.clone()]));
+        assert!(service.sponsors(eoa, &[sentinel_self_call.clone(), claim.clone()]));
         assert!(!service.sponsors(eoa, &[self_call]));
         assert!(!service.sponsors(eoa, &[claim.clone(), other_call]));
 
@@ -257,6 +261,22 @@ mod tests {
         assert!(!service.sponsors(eoa, &[wrong_selector_call]));
 
         let value_self_call = Call { to: eoa, value: U256::from(1), data: Bytes::new() };
-        assert!(!service.sponsors(eoa, &[claim, value_self_call]));
+        assert!(!service.sponsors(eoa, &[claim.clone(), value_self_call]));
+
+        let sentinel_value_self_call =
+            Call { to: Address::ZERO, value: U256::from(1), data: Bytes::new() };
+        assert!(!service.sponsors(eoa, &[claim.clone(), sentinel_value_self_call]));
+
+        let unsponsored_service = NamesService::new(
+            &crate::config::NamesConfig { gateway, sponsored: false },
+            key,
+        )
+        .await
+        .unwrap();
+        let permit = unsponsored_service.sign_permit(31337, "alice", eoa, deadline).await.unwrap();
+        let (to, data) =
+            unsponsored_service.register_with_permit_call("alice", Address::ZERO, deadline, permit);
+        let claim = Call { to, value: U256::ZERO, data };
+        assert!(!unsponsored_service.sponsors(eoa, &[claim]));
     }
 }
