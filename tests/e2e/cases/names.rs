@@ -198,5 +198,37 @@ async fn names_capability_permit_and_sponsored_claim() -> eyre::Result<()> {
         "unexpected duplicate-claim error: {duplicate_claim_err}"
     );
 
+    // One name per address: the registered account is never permitted a second.
+    let has_name_err = env
+        .relay_endpoint
+        .prepare_name_claim(PrepareNameClaimParameters {
+            address: account_signer.address(),
+            chain_id: env.chain_id(),
+            name: "alice2".to_string(),
+            recovery: None,
+        })
+        .await
+        .expect_err("an address with a name should not be permitted another");
+    assert!(
+        has_name_err.to_string().contains("already has a name"),
+        "unexpected has-name error: {has_name_err}"
+    );
+
+    // Reserved names are refused ("admin" is reserved in the test environment).
+    let reserved_err = env
+        .relay_endpoint
+        .prepare_name_claim(PrepareNameClaimParameters {
+            address: Address::random(),
+            chain_id: env.chain_id(),
+            name: "admin".to_string(),
+            recovery: None,
+        })
+        .await
+        .expect_err("reserved names should be refused");
+    assert!(
+        reserved_err.to_string().contains("reserved"),
+        "unexpected reserved-name error: {reserved_err}"
+    );
+
     Ok(())
 }

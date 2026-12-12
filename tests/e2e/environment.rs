@@ -758,8 +758,11 @@ impl Environment {
             .with_resend_api_key(Some("test_resend_key".to_string()))
             .with_email_sender(Some("Relay tests <no-reply@example.com>".to_string()))
             .with_onramp_worker_secret(Some("test_onramp_secret".to_string()));
-        config.names =
-            Some(NamesConfig { sponsored: true, ..NamesConfig::new(contracts.names_gateway) });
+        config.names = Some(NamesConfig {
+            sponsored: true,
+            reserved: ["admin".to_string()].into_iter().collect(),
+            ..NamesConfig::new(contracts.names_gateway)
+        });
         config.secrets.names_key = Some(names_signer_key);
 
         let relay_handle = try_spawn(config.clone(), skip_diagnostics).await?;

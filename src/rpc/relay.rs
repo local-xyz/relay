@@ -1026,10 +1026,22 @@ impl Relay {
         if !is_valid_name(&name) {
             return Err(NamesError::InvalidName(name).into());
         }
+        if service.is_reserved(&name) {
+            service.record_permit_refused();
+            return Err(NamesError::ReservedName(name).into());
+        }
+        let now = crate::names::unix_secs();
+        if !service.check_permit_rate(address, now) {
+            service.record_permit_refused();
+            return Err(NamesError::RateLimited.into());
+        }
         let provider = self.provider(chain_id)?;
 
         let gateway = IGridIdGateway::new(service.gateway, &provider);
-        let registry_address = gateway.idRegistry().call().await?;
+        // A chain where the gateway has no code (or the call fails) serves no
+        // names: an unsupported capability, not an internal error.
+        let registry_address =
+            gateway.idRegistry().call().await.map_err(|_| NamesError::UnsupportedCapability)?;
         let registry = IGridIdRegistry::new(registry_address, &provider);
 
         if gateway.trustedOnly().call().await?.is_zero() {
@@ -1040,11 +1052,11 @@ impl Relay {
         if !registry.available(name.clone()).call().await? {
             return Err(NamesError::NameTaken(name).into());
         }
-
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(RelayError::internal)?
-            .as_secs();
+        // One name per address: never permit a second.
+        let current = registry.nameOf(address).call().await?;
+        if !current.is_empty() {
+            return Err(NamesError::HasName(current).into());
+        }
         let deadline = U256::from(now + PERMIT_TTL_SECS);
         let permit = service.sign_permit(chain_id, &name, address, deadline).await?;
         let (to, data) = service.register_with_permit_call(
@@ -1053,6 +1065,7 @@ impl Relay {
             deadline,
             permit,
         );
+        service.record_permit_issued();
 
         Ok(PrepareNameClaimResponse {
             call: NameClaimCall { to, data, value: U256::ZERO },
