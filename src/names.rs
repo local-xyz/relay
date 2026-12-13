@@ -134,11 +134,17 @@ impl NamesService {
         let signer = DynSigner::from_raw(key)
             .await
             .wrap_err("invalid RELAY_NAMES_KEY (expected a raw private key or KMS identifier)")?;
+        let reserved: HashSet<String> = config.reserved.iter().cloned().collect();
+        for entry in &reserved {
+            if !is_valid_name(entry) {
+                tracing::warn!(entry = %entry, "reserved name entry can never match valid names");
+            }
+        }
         Ok(Self {
             gateway: config.gateway,
             sponsored: config.sponsored,
             signer,
-            reserved: config.reserved.iter().cloned().collect(),
+            reserved,
             max_permits_per_hour: config.max_permits_per_hour,
             permit_windows: DashMap::new(),
             max_sponsored_per_day: config.max_sponsored_per_day,
@@ -621,6 +627,19 @@ mod tests {
         let service = NamesService::new(&config, key).await.unwrap();
         assert!(service.is_reserved("admin"));
         assert!(!service.is_reserved("alice"));
+    }
+
+    #[tokio::test]
+    async fn invalid_reserved_entries_do_not_match_valid_names() {
+        let key = "0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0";
+        let gateway = address!("29a79095352a718B3D7Fe84E1F14E9F34A35598e");
+        let config = crate::config::NamesConfig {
+            reserved: ["Admin".to_string()].into_iter().collect(),
+            ..crate::config::NamesConfig::new(gateway)
+        };
+        let service = NamesService::new(&config, key).await.unwrap();
+        assert!(!service.is_reserved("admin"));
+        assert!(service.is_reserved("Admin"));
     }
 
     #[tokio::test]

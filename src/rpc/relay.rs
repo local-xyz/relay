@@ -1049,6 +1049,7 @@ impl Relay {
         let registry_address = service
             .registry(chain_id, &provider)
             .await
+            .inspect_err(|e| tracing::debug!(%chain_id, error = %e, "names registry lookup failed"))
             .map_err(|_| NamesError::UnsupportedCapability)?;
         let registry = IGridIdRegistry::new(registry_address, &provider);
 

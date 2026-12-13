@@ -64,7 +64,10 @@ pub struct NamesCapabilities {
     pub gateway: Address,
     /// The `GridIdRegistry` the gateway creates names in.
     pub registry: Address,
-    /// Whether the relay sponsors registration bundles it permitted.
+    /// Whether the relay attempts to sponsor registration bundles it permitted.
+    ///
+    /// Sponsorship is best-effort and may be unavailable once the optional
+    /// daily sponsorship budget is exhausted.
     pub sponsored: bool,
     /// Whether the gateway only accepts trusted-signer permits. `false`:
     /// registration is open and accounts call `register(name, recovery)`

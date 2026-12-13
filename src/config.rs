@@ -656,14 +656,25 @@ pub struct NamesConfig {
     /// The `GridIdGateway` this relay holds a trusted signer key for
     /// (`secrets.names_key`). The same address on every chain it serves.
     pub gateway: Address,
-    /// Whether the relay pays the fees of registration bundles it permitted:
-    /// such bundles are quoted a zero fee.
+    /// Whether the relay attempts to pay the fees of registration bundles it
+    /// permitted.
+    ///
+    /// Sponsorship is best-effort and can become unavailable when
+    /// `max_sponsored_per_day` is configured and exhausted.
     #[serde(default)]
     pub sponsored: bool,
     /// Names the relay never issues permits for.
     #[serde(default)]
     pub reserved: HashSet<String>,
-    /// `wallet_prepareNameClaim` requests per address per hour; `None` is unlimited.
+    /// `wallet_prepareNameClaim` requests per address per hour; `None` is
+    /// unlimited.
+    ///
+    /// Caveat: this limit is keyed on an unauthenticated `address` request
+    /// parameter (no proof of control). Attackers can spend cheap calls to
+    /// exhaust a known unnamed address's budget, and can bypass the limit by
+    /// rotating addresses. Prefer leaving this unset until requests are
+    /// authenticated (for example, with a signature from `address`) or guarded
+    /// by per-IP limits.
     #[serde(default)]
     pub max_permits_per_hour: Option<u32>,
     /// Sponsored (zero-quoted) claim quotes consumed at quote time per UTC day; `None` is
